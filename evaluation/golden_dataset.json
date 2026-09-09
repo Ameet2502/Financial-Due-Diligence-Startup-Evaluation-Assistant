@@ -1,0 +1,18 @@
+[
+  {
+    "question": "What was the company's total revenue in the most recent fiscal year, and how does it compare to the prior year?",
+    "ground_truth": "Replace with the correct figure(s) and YoY comparison drawn from your ingested filing/memo."
+  },
+  {
+    "question": "What is the company's current monthly cash burn rate and runway?",
+    "ground_truth": "Replace with the correct burn rate and runway figures from your ingested documents."
+  },
+  {
+    "question": "Who are the company's largest shareholders according to the cap table, and what percentage do they each own?",
+    "ground_truth": "Replace with the correct cap table breakdown from your ingested documents."
+  },
+  {
+    "question": "What are the key risk factors disclosed in the filing?",
+    "ground_truth": "Replace with the actual risk factors summarized from your ingested filing."
+  }
+]
