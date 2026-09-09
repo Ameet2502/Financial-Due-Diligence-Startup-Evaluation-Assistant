@@ -1,0 +1,143 @@
+networks:
+  rag_network:
+    driver: bridge
+
+volumes:
+  ollama_data:
+  qdrant_storage:
+  phoenix_data:
+
+services:
+  # --- Local LLM + embedding server (data never leaves the host) ---
+  ollama:
+    image: ollama/ollama:latest
+    container_name: rag_ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - rag_network
+    healthcheck:
+      # NOTE: the official ollama/ollama image does not ship curl/wget, so a
+      # curl-based healthcheck always fails regardless of whether the server
+      # is actually up. `ollama list` is the CLI baked into this image and
+      # talks to the local server over its own unix/http mechanism, so it's
+      # a reliable proxy for "the server is accepting requests."
+      test: ["CMD-SHELL", "ollama list || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    # Uncomment on hosts with an NVIDIA GPU + nvidia-container-toolkit installed.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+
+  # --- One-shot init job: pulls the embedding + generation models the first
+  #     time the stack comes up, then exits. Safe to re-run (idempotent). ---
+  ollama-model-init:
+    image: curlimages/curl:8.11.1
+    container_name: rag_ollama_model_init
+    depends_on:
+      ollama:
+        condition: service_healthy
+    networks:
+      - rag_network
+    entrypoint: >
+      sh -c "
+      curl -sf http://ollama:11434/api/pull -d '{\"name\": \"nomic-embed-text\"}' &&
+      curl -sf http://ollama:11434/api/pull -d '{\"name\": \"llama3\"}' &&
+      echo 'Ollama models ready.'
+      "
+    restart: "no"
+
+  # --- Vector database: dense + sparse (named) vectors in one collection ---
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: rag_qdrant
+    ports:
+      - "6333:6333"   # REST
+      - "6334:6334"   # gRPC
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    networks:
+      - rag_network
+    # NOTE: the official qdrant image is minimal and has no curl/wget, so a
+    # curl-based healthcheck fails immediately regardless of whether Qdrant
+    # itself is fine. Rather than fight the image for a working healthcheck
+    # command, we drop it and lean on the retry logic already built into the
+    # backend's startup (see `_ensure_collection_with_retry` in main.py),
+    # which waits/retries for Qdrant to accept connections.
+    restart: unless-stopped
+
+  # --- Observability: LLM call + retrieval latency tracing ---
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    container_name: rag_phoenix
+    ports:
+      - "6006:6006"   # Phoenix UI
+      - "4317:4317"   # OTLP gRPC collector
+    volumes:
+      - phoenix_data:/mnt/data
+    environment:
+      PHOENIX_WORKING_DIR: /mnt/data
+    networks:
+      - rag_network
+    restart: unless-stopped
+
+  # --- REST API: ingestion + hybrid retrieval + generation ---
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: rag_backend
+    env_file:
+      - .env
+    environment:
+      OLLAMA_BASE_URL: http://ollama:11434
+      QDRANT_URL: http://qdrant:6333
+      PHOENIX_COLLECTOR_ENDPOINT: http://phoenix:4317
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      qdrant:
+        condition: service_started
+      ollama:
+        condition: service_healthy
+      # NOTE: waiting on ollama's own healthcheck is not enough - that only
+      # proves the Ollama *server* is up, not that nomic-embed-text/llama3
+      # have actually been pulled yet. Without this, backend can start,
+      # probe the embedding dimension, and fail before the models exist.
+      ollama-model-init:
+        condition: service_completed_successfully
+      phoenix:
+        condition: service_started
+    networks:
+      - rag_network
+    restart: unless-stopped
+
+  # --- Chat UI: thin client, talks to `backend` only over HTTP ---
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: rag_frontend
+    env_file:
+      - .env
+    environment:
+      BACKEND_API_URL: http://backend:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      - backend
+    networks:
+      - rag_network
+    restart: unless-stopped
