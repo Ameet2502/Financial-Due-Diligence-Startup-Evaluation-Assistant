@@ -22,31 +22,18 @@ Plan for about 45 minutes the first time. Everything below has a free tier.
 
 ## Step 1: Put the code on GitHub
 
-You already have the repo `Ameet2502/financerag` with the old version. These commands replace its contents with v2 **while keeping the history** (nothing is force-pushed).
+The code lives in `Ameet2502/Financial-Due-Diligence-Startup-Evaluation-Assistant` (github.com/Ameet2502/Financial-Due-Diligence-Startup-Evaluation-Assistant). v2 is already pushed there, and the earlier upload is kept in the history (nothing was force-pushed). Your local copy is `C:\Users\tapan\fin-dd-rag`.
 
-1. Extract the `financerag-v2.zip` you downloaded, for example to `C:\Users\tapan\financerag-v2`.
-2. Open **PowerShell** and run these commands one at a time:
+To push future changes, open **PowerShell** and run:
 
 ```powershell
-cd $HOME
-git clone https://github.com/Ameet2502/financerag.git financerag-repo
-cd financerag-repo
-
-# delete the old files (the hidden .git folder, which holds the history, is kept)
-Get-ChildItem -Force | Where-Object { $_.Name -ne ".git" } | Remove-Item -Recurse -Force
-
-# copy the new version in (change the path if you extracted somewhere else)
-Copy-Item -Recurse -Force "$HOME\financerag-v2\financerag\*" .
-
-# check: you should see .github, backend, frontend, supabase, docs, render.yaml ...
-Get-ChildItem -Force
-
+cd $HOME\fin-dd-rag
 git add -A
-git commit -m "v2: production rebuild (Supabase, hosted LLM, auth, CI)"
+git commit -m "describe your change"
 git push
 ```
 
-3. Open your repo on github.com and click the **Actions** tab. A run called **CI** should start and turn green within a few minutes. CI runs all the tests on every push.
+Open your repo on github.com and click the **Actions** tab. A run called **CI** should start and turn green within a few minutes. CI runs all the tests on every push.
 
 **Checkpoint:** the CI run is green. If it's red, click it and read the first error (or paste it to Claude).
 
