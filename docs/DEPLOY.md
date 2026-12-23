@@ -2,8 +2,8 @@
 
 By the end you'll have two live websites:
 
-- **Web app** (what users open): `https://financerag-web.onrender.com`
-- **API** (the brain behind it): `https://financerag-api.onrender.com`
+- **Web app** (what users open): `https://ameet-financerag-web.onrender.com`
+- **API** (the brain behind it): `https://ameet-financerag-api.onrender.com`
 
 Plan for about 45 minutes the first time. Everything below has a free tier.
 
@@ -70,7 +70,7 @@ Then go to **Project Settings**, then **Data API** (or the **Connect** button at
 ### 2.3 Login settings
 
 1. Go to **Authentication**, then **Sign In / Providers**, and make sure **Email** is enabled.
-2. Go to **Authentication**, then **URL Configuration**, and set **Site URL** to your web app address (`https://financerag-web.onrender.com`, or the real one from Step 4). Without this, confirmation emails link to `localhost`.
+2. Go to **Authentication**, then **URL Configuration**, and set **Site URL** to your web app address (`https://ameet-financerag-web.onrender.com`, or the real one from Step 4). Without this, confirmation emails link to `localhost`.
 
 *Optional, for easy testing:* turn off **Confirm email**, so new accounts can log in without clicking an email link. Turn it back on before real users join.
 
@@ -99,24 +99,20 @@ This one key is used for both answers and embeddings. The free tier is enough fo
 ## Step 4: Deploy on Render
 
 1. Go to render.com, click **New +**, then **Blueprint**.
-2. Connect your GitHub account if asked, and pick the **financerag** repo.
-3. Render reads `render.yaml` and shows two services, **financerag-api** and **financerag-web**, then asks for the values marked as secret. Fill them in:
+2. Connect your GitHub account if asked, and pick the **Financial-Due-Diligence-Startup-Evaluation-Assistant** repo.
+3. Render reads `render.yaml` and shows two services, **ameet-financerag-api** and **ameet-financerag-web**. The Supabase URL, publishable key and service URLs are already filled in, so it asks for only 3 secret values (all for the api service):
 
-| Key | Service | Value |
-|---|---|---|
-| `DATABASE_URL` | api | from notepad |
-| `SUPABASE_URL` | api **and** web | from notepad |
-| `SUPABASE_SECRET_KEY` | api | from notepad |
-| `LLM_API_KEY` | api | from notepad |
-| `CORS_ALLOWED_ORIGINS` | api | `https://financerag-web.onrender.com` |
-| `SUPABASE_PUBLISHABLE_KEY` | web | from notepad |
-| `BACKEND_URL` | web | `https://financerag-api.onrender.com` |
+| Key | Value |
+|---|---|
+| `DATABASE_URL` | Supabase Session pooler URI with your DB password (from notepad) |
+| `SUPABASE_SECRET_KEY` | `sb_secret_...` (from notepad) |
+| `LLM_API_KEY` | Google AI Studio key (from notepad) |
 
 4. Click **Apply** (or **Deploy Blueprint**). The first build takes about 5 to 10 minutes, because it downloads the reranker model into the image.
 
-> **About the free plan (0.1 CPU, 512 MB).** The built-in reranker fits in memory, but on 0.1 CPU it adds a few seconds per question, and very large PDFs can push memory close to the limit. If answers feel slow or the API restarts with *out of memory*, set `RERANKER_PROVIDER=none` on **financerag-api** (hybrid search still works, just without the second-stage rerank), or move the API to a paid plan.
+> **About the free plan (0.1 CPU, 512 MB).** The built-in reranker fits in memory, but on 0.1 CPU it adds a few seconds per question, and very large PDFs can push memory close to the limit. If answers feel slow or the API restarts with *out of memory*, set `RERANKER_PROVIDER=none` on **ameet-financerag-api** (hybrid search still works, just without the second-stage rerank), or move the API to a paid plan.
 
-> **If Render gives a service a different URL** (for example `financerag-api-x1y2.onrender.com`, which happens when the name is taken), copy the real URLs from the Render dashboard. Then go to **financerag-web**, then **Environment**, set `BACKEND_URL` to the real API URL, and do the same for `CORS_ALLOWED_ORIGINS` on the API. Click **Save, rebuild and deploy**.
+> **If Render gives a service a different URL** (for example `ameet-financerag-api-x1y2.onrender.com`, which happens when the name is taken), copy the real URLs from the Render dashboard. Then go to **ameet-financerag-web**, then **Environment**, set `BACKEND_URL` to the real API URL, and do the same for `CORS_ALLOWED_ORIGINS` on the API. Click **Save, rebuild and deploy**.
 
 **Checkpoint:** open `https://<your-api>.onrender.com/readyz` in a browser. You should see something like:
 
@@ -147,7 +143,7 @@ It prints retrieval recall, answer fact recall, citation coverage and latency fo
 
 ## Optional extras
 
-- **Live web results:** get a key at tavily.com. On **financerag-api**, set `WEB_SEARCH_PROVIDER=tavily` and add `TAVILY_API_KEY`. The *Include live web results* switch then works in the app.
+- **Live web results:** get a key at tavily.com. On **ameet-financerag-api**, set `WEB_SEARCH_PROVIDER=tavily` and add `TAVILY_API_KEY`. The *Include live web results* switch then works in the app.
 - **Error alerts:** create a free project at sentry.io and set `SENTRY_DSN` on the API.
 - **Different model:** change `LLM_MODEL`. For OpenAI, also set `LLM_BASE_URL=https://api.openai.com/v1` and `LLM_API_KEY`. Embeddings can stay on Gemini by setting `EMBEDDING_API_KEY` to your Gemini key.
 

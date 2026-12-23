@@ -10,7 +10,7 @@
 
 ## Logs
 
-The API logs one JSON object per line on Render, under **financerag-api** then **Logs**. Useful searches:
+The API logs one JSON object per line on Render, under **ameet-financerag-api** then **Logs**. Useful searches:
 
 | Search for | When |
 |---|---|

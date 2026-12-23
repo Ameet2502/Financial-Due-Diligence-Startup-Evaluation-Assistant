@@ -1,9 +1,9 @@
 # Render Blueprint: creates the API and the web app from this repo.
-# Render > New > Blueprint > pick this repo. It asks for every `sync: false`
-# value once (see docs/DEPLOY.md for where each value comes from).
+# Render > New > Blueprint > pick this repo. It asks only for the 3 secrets
+# marked `sync: false` (see docs/DEPLOY.md for where each value comes from).
 services:
   - type: web
-    name: financerag-api
+    name: ameet-financerag-api
     runtime: docker
     rootDir: backend
     plan: free              # 0.1 CPU / 512 MB; sleeps when idle. Upgrade for real users.
@@ -17,8 +17,8 @@ services:
         value: INFO
       - key: DATABASE_URL           # Supabase > Connect > Session pooler URI (with your DB password)
         sync: false
-      - key: SUPABASE_URL           # https://<project-ref>.supabase.co
-        sync: false
+      - key: SUPABASE_URL           # https://<project-ref>.supabase.co (not secret)
+        value: https://kpdgnbdygkgxpplsmqrb.supabase.co
       - key: SUPABASE_SECRET_KEY    # Supabase > Project Settings > API Keys > secret key (sb_secret_...)
         sync: false
       - key: LLM_API_KEY            # Google AI Studio API key (also used for embeddings)
@@ -39,15 +39,15 @@ services:
         value: /app/models
       - key: WEB_SEARCH_PROVIDER    # set to tavily and add TAVILY_API_KEY to enable live web results
         value: none
-      - key: CORS_ALLOWED_ORIGINS   # your web app URL, e.g. https://financerag-web.onrender.com
-        sync: false
+      - key: CORS_ALLOWED_ORIGINS   # the web app URL; edit in the dashboard if Render gives a different one
+        value: https://ameet-financerag-web.onrender.com
       - key: WORKER_ENABLED
         value: "true"
       - key: DB_POOL_MAX_SIZE
         value: "5"
 
   - type: web
-    name: financerag-web
+    name: ameet-financerag-web
     runtime: docker
     rootDir: frontend
     plan: free
@@ -55,9 +55,9 @@ services:
     healthCheckPath: /_stcore/health
     autoDeployTrigger: checksPass
     envVars:
-      - key: BACKEND_URL            # the API's public URL, e.g. https://financerag-api.onrender.com
-        sync: false
+      - key: BACKEND_URL            # the API URL; edit in the dashboard if Render gives a different one
+        value: https://ameet-financerag-api.onrender.com
       - key: SUPABASE_URL
-        sync: false
+        value: https://kpdgnbdygkgxpplsmqrb.supabase.co
       - key: SUPABASE_PUBLISHABLE_KEY  # sb_publishable_... (safe to expose)
-        sync: false
+        value: sb_publishable_-qQH3YZJdMWIUn2OZoO_aw_kWvehV5p
