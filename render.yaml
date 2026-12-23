@@ -1,0 +1,63 @@
+# Render Blueprint: creates the API and the web app from this repo.
+# Render > New > Blueprint > pick this repo. It asks for every `sync: false`
+# value once (see docs/DEPLOY.md for where each value comes from).
+services:
+  - type: web
+    name: financerag-api
+    runtime: docker
+    rootDir: backend
+    plan: free              # 0.1 CPU / 512 MB; sleeps when idle. Upgrade for real users.
+    region: singapore       # closest Render region to India; pick Supabase "Mumbai" or "Singapore"
+    healthCheckPath: /healthz
+    autoDeployTrigger: checksPass   # deploy only after GitHub Actions CI passes
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: DATABASE_URL           # Supabase > Connect > Session pooler URI (with your DB password)
+        sync: false
+      - key: SUPABASE_URL           # https://<project-ref>.supabase.co
+        sync: false
+      - key: SUPABASE_SECRET_KEY    # Supabase > Project Settings > API Keys > secret key (sb_secret_...)
+        sync: false
+      - key: LLM_API_KEY            # Google AI Studio API key (also used for embeddings)
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai/
+      - key: LLM_MODEL
+        value: gemini-3.5-flash-lite
+      - key: EMBEDDING_PROVIDER
+        value: gemini
+      - key: EMBEDDING_MODEL
+        value: gemini-embedding-001
+      - key: EMBEDDING_DIM
+        value: "768"
+      - key: RERANKER_PROVIDER      # local (built into the image) | cohere | none
+        value: local
+      - key: RERANKER_CACHE_DIR
+        value: /app/models
+      - key: WEB_SEARCH_PROVIDER    # set to tavily and add TAVILY_API_KEY to enable live web results
+        value: none
+      - key: CORS_ALLOWED_ORIGINS   # your web app URL, e.g. https://financerag-web.onrender.com
+        sync: false
+      - key: WORKER_ENABLED
+        value: "true"
+      - key: DB_POOL_MAX_SIZE
+        value: "5"
+
+  - type: web
+    name: financerag-web
+    runtime: docker
+    rootDir: frontend
+    plan: free
+    region: singapore
+    healthCheckPath: /_stcore/health
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: BACKEND_URL            # the API's public URL, e.g. https://financerag-api.onrender.com
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY  # sb_publishable_... (safe to expose)
+        sync: false

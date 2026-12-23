@@ -1,8 +1,2 @@
-# ---------------------------------------------------------------------------
-# Frontend (Streamlit) — talks to the backend only via its REST API.
-# Deliberately excludes langchain/qdrant/torch: the frontend is a thin client.
-# ---------------------------------------------------------------------------
-
-streamlit==1.41.1
-requests==2.32.3
-python-dotenv==1.0.1
+streamlit==1.69.0
+httpx==0.29.0

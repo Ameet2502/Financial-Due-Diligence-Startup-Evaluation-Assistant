@@ -1,38 +1,37 @@
-FROM python:3.11-slim
-
-WORKDIR /app
+# syntax=docker/dockerfile:1
+# FinanceRAG API: FastAPI + background ingestion worker.
+FROM python:3.13-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    TIKTOKEN_CACHE_DIR=/app/.tiktoken \
+    RERANKER_CACHE_DIR=/app/models \
+    HF_HUB_DISABLE_TELEMETRY=1 \
+    MALLOC_ARENA_MAX=2
 
-# build-essential covers the rare sentence-transformers/torch transitive
-# dependency without a prebuilt wheel on slim images; curl is needed for the
-# HEALTHCHECK below. PDF parsing (PyMuPDF) and the reranker (sentence-
-# transformers) both ship self-contained wheels, so no poppler/tesseract/
-# OpenGL system packages are required.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential \
-        curl \
-    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install -r requirements.txt
 
-# Pre-fetch tiktoken's cl100k_base vocab now, while the build has network
-# access, and bake it into the image. Without this, the first chunking call
-# at runtime would try to download it from openaipublic.blob.core.windows.net
-# - a silent, avoidable external network dependency at odds with this
-# project's "local models only" data-privacy goal. See app/ingestion/
-# chunking.py for the runtime fallback if this cache is ever unavailable.
-ENV TIKTOKEN_CACHE_DIR=/app/.tiktoken_cache
-RUN python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+# Bake model assets into the image so production never downloads at runtime:
+# the tokenizer vocabulary and the default ONNX reranker (about 90 MB).
+ARG RERANKER_MODEL=Xenova/ms-marco-MiniLM-L-6-v2
+RUN python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')" \
+ && python -c "from fastembed.rerank.cross_encoder import TextCrossEncoder; TextCrossEncoder(model_name='${RERANKER_MODEL}', cache_dir='/app/models')"
 
 COPY app ./app
 
+# Run as an unprivileged user.
+RUN mkdir -p /app/data && useradd --create-home --uid 10001 appuser && chown -R appuser /app
+USER appuser
+
 EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD python -c "import os,urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\",\"8000\")}/healthz', timeout=4)"
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl -f http://localhost:8000/api/v1/health || exit 1
-
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# One process; FastAPI's thread pool serves concurrent requests and the
+# ingestion worker runs as a background thread (WORKER_ENABLED=true).
+CMD ["sh", "-c", "exec uvicorn app.main:app_factory --factory --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*' --timeout-graceful-shutdown 25"]

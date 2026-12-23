@@ -1,48 +1,18 @@
-# ---------------------------------------------------------------------------
-# Backend (FastAPI) — Financial Due Diligence Hybrid RAG service
-# Every entry here is actually imported somewhere under app/ - verified with
-# a grep over the codebase rather than carried over from the initial plan.
-# Pin versions deliberately; bump with `pip list --outdated` after testing.
-# ---------------------------------------------------------------------------
-
-# --- Web framework ---
-fastapi==0.115.6
-uvicorn[standard]==0.34.0
-python-multipart==0.0.20          # required by FastAPI for UploadFile/form parsing
-pydantic==2.10.4
-pydantic-settings==2.7.0
-
-# --- Orchestration (prompt templating + Ollama chat/embeddings clients) ---
-langchain-core==0.3.29
-langchain-ollama==0.2.2
-
-# --- Vector store ---
-qdrant-client==1.12.1
-
-# --- Sparse (keyword) retrieval ---
-rank-bm25==0.2.2
-
-# --- Cross-encoder re-ranking (bge-reranker) ---
-sentence-transformers==3.3.1
-torch==2.5.1
-
-# --- PDF parsing + native table detection ---
-pymupdf==1.25.1
-
-# --- Tokenization (chunk sizing) ---
-tiktoken==0.8.0
-
-# --- Observability (tracing LLM calls + retrieval latency) ---
-arize-phoenix-otel==0.6.1
-openinference-instrumentation-langchain==0.1.29
-
-# --- Utilities ---
-httpx==0.28.1
-tenacity==9.0.0
-python-dotenv==1.0.1              # pydantic-settings needs this to load `.env` (SettingsConfigDict env_file)
-
-# --- Testing / linting (dev, also installed in the image for CI simplicity) ---
-pytest==8.3.4
-pytest-asyncio==0.25.2
-ruff==0.8.6
-black==24.10.0
+# Exact versions the test suite was run against (Python 3.13).
+cryptography==51.0.1
+fastapi==0.168.4
+fastembed==0.10.0
+httpx==0.29.0
+onnxruntime==1.32.0
+openai==3.76.1
+psycopg[binary,pool]==3.3.11
+psycopg-pool==3.3.4
+pydantic==2.14.4
+pydantic-settings==2.16.4
+pyjwt==2.15.1
+pymupdf==2.3
+python-multipart==0.0.37
+sentry-sdk==3.1.0
+tenacity==9.2.1
+tiktoken==0.14.0
+uvicorn[standard]==0.58.0

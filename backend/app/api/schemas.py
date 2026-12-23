@@ -1,0 +1,68 @@
+"""Public API contract (request/response models)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+
+class DocumentOut(BaseModel):
+    id: UUID
+    filename: str
+    status: Literal["pending", "processing", "ready", "failed"]
+    error: str | None = None
+    size_bytes: int
+    page_count: int | None = None
+    num_chunks: int = 0
+    num_tables: int = 0
+    attempts: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class UploadItem(BaseModel):
+    filename: str
+    document: DocumentOut | None = None
+    duplicate: bool = False
+    error: str | None = None
+
+
+class UploadResponse(BaseModel):
+    items: list[UploadItem]
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., max_length=8000)  # empty turns are dropped server-side
+
+
+class QueryRequest(BaseModel):
+    question: str = Field(..., min_length=2, max_length=2000)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=40)
+    document_ids: list[UUID] | None = Field(default=None, max_length=100)
+    use_web: bool = False
+    top_k: int | None = Field(default=None, ge=1, le=10)
+
+
+class SourceOut(BaseModel):
+    number: int
+    kind: Literal["document", "web"]
+    title: str
+    document_id: str | None = None
+    page_start: int | None = None
+    page_end: int | None = None
+    url: str | None = None
+    score: float | None = None
+    snippet: str
+
+
+class QueryResponse(BaseModel):
+    answer: str
+    sources: list[SourceOut]
+    rewritten_question: str | None = None
+    timings_ms: dict[str, float]
+    model: str
+    reranker: str

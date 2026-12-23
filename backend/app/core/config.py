@@ -1,67 +1,164 @@
-"""Application configuration loaded from environment variables (.env).
+"""All configuration, read from environment variables (or a .env file).
 
-All other modules import `get_settings()` rather than reading os.environ
-directly, so configuration has one source of truth and is easy to override
-in tests via `Settings(**overrides)`.
+One typed source of truth. Every secret and tunable lives here, and the
+app refuses to start with a clear message when something required for the
+chosen providers is missing (fail fast, never half-working).
 """
 
-import logging
+from __future__ import annotations
+
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
-    """Typed application settings. Field names match .env.example keys
-    (case-insensitive) so no manual mapping is required.
-    """
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", case_sensitive=False)
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # --- App ---------------------------------------------------------------
+    environment: Literal["development", "test", "production"] = "development"
+    log_level: str = "INFO"
+    cors_allowed_origins: str = Field(
+        default="http://localhost:8501",
+        description="Comma-separated list of frontend origins allowed to call the API.",
+    )
 
-    # --- LLM / Embeddings (Ollama) ---
-    ollama_base_url: str = Field(default="http://localhost:11434")
-    embedding_model: str = Field(default="nomic-embed-text")
-    llm_model: str = Field(default="llama3")
+    # --- Database (Supabase Postgres) ---------------------------------------
+    database_url: SecretStr = Field(
+        default=SecretStr("postgresql://postgres:postgres@localhost:5432/postgres"),
+        description="Use Supabase's Session pooler connection string in production.",
+    )
+    db_pool_min_size: int = 1
+    db_pool_max_size: int = 5
+
+    # --- Supabase Auth + Storage ---------------------------------------------
+    supabase_url: str = Field(default="", description="https://<project-ref>.supabase.co")
+    supabase_secret_key: SecretStr = Field(
+        default=SecretStr(""),
+        description="sb_secret_... (or legacy service_role JWT). Backend only, never the frontend.",
+    )
+    supabase_jwt_secret: SecretStr = Field(
+        default=SecretStr(""),
+        description="Only for projects still on the legacy HS256 JWT secret. New projects use JWKS.",
+    )
+    storage_backend: Literal["supabase", "local"] = "supabase"
+    storage_bucket: str = "documents"
+    local_storage_dir: str = "./data/uploads"
+    auth_disabled: bool = Field(
+        default=False,
+        description="Development/test only: treat every request as a fixed demo user.",
+    )
+
+    # --- LLM (any OpenAI-compatible API: Gemini, OpenAI, Groq, OpenRouter, Ollama) ---
+    llm_provider: Literal["openai_compatible", "fake"] = "openai_compatible"
+    llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    llm_api_key: SecretStr = SecretStr("")
+    llm_model: str = "gemini-3.5-flash-lite"
     llm_temperature: float = Field(default=0.1, ge=0.0, le=1.0)
+    llm_max_output_tokens: int = 1024
+    llm_timeout_seconds: float = 60.0
 
-    # --- Vector store (Qdrant) ---
-    qdrant_url: str = Field(default="http://localhost:6333")
-    qdrant_collection_name: str = Field(default="financial_dd_documents")
+    # --- Embeddings ------------------------------------------------------------
+    embedding_provider: Literal["gemini", "openai_compatible", "fake"] = "gemini"
+    embedding_api_key: SecretStr = Field(
+        default=SecretStr(""), description="Defaults to LLM_API_KEY when empty."
+    )
+    embedding_base_url: str = "https://api.openai.com/v1"
+    embedding_model: str = "gemini-embedding-001"
+    embedding_dim: int = 768
+    embedding_batch_size: int = 64
 
-    # --- Hybrid retrieval ---
-    hybrid_dense_weight: float = Field(default=0.6, ge=0.0, le=1.0)
-    hybrid_sparse_weight: float = Field(default=0.4, ge=0.0, le=1.0)
-    reranker_model: str = Field(default="BAAI/bge-reranker-base")
-    top_k_retrieval: int = Field(default=20, gt=0)
-    top_k_reranked: int = Field(default=5, gt=0)
+    # --- Reranker ------------------------------------------------------------
+    reranker_provider: Literal["local", "cohere", "none", "fake"] = "local"
+    reranker_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
+    reranker_cache_dir: str = "./data/models"
+    cohere_api_key: SecretStr = SecretStr("")
+    cohere_rerank_model: str = "rerank-v3.5"
 
-    # --- Chunking (parent-document retrieval) ---
-    chunk_size: int = Field(default=1000, gt=0)
-    chunk_overlap: int = Field(default=150, ge=0)
-    parent_chunk_size: int = Field(default=4000, gt=0)
+    # --- Web search (optional) ---------------------------------------------------
+    web_search_provider: Literal["tavily", "none", "fake"] = "none"
+    tavily_api_key: SecretStr = SecretStr("")
+    web_search_max_results: int = 3
 
-    # --- Observability ---
-    phoenix_collector_endpoint: str = Field(default="http://localhost:4317")
-    enable_tracing: bool = Field(default=True)
+    # --- Retrieval / generation tuning ---------------------------------------
+    child_chunk_tokens: int = 350  # fits the 512-token reranker window with the question
+    child_chunk_overlap: int = 60
+    parent_chunk_tokens: int = 1500
+    retrieval_candidates: int = 20
+    rerank_top_k: int = 5
+    max_context_tokens: int = 6000
+    semantic_weight: float = 0.6
+    keyword_weight: float = 0.4
+    rrf_k: int = 60
+    max_history_turns: int = 6
 
-    # --- API ---
-    backend_api_url: str = Field(default="http://localhost:8000")
-    log_level: str = Field(default="INFO")
+    # --- Uploads -----------------------------------------------------------------
+    max_upload_mb: int = 25
+    max_pdf_pages: int = 300
+    max_files_per_request: int = 10
 
-    # --- Storage paths ---
-    upload_dir: str = Field(default="./data/raw_pdfs")
-    parent_store_dir: str = Field(default="./data/parent_store")
-    bm25_index_dir: str = Field(default="./data/bm25_index")
+    # --- Background worker ---------------------------------------------------
+    worker_enabled: bool = Field(
+        default=True, description="Run the ingestion worker inside the API process."
+    )
+    worker_poll_seconds: float = 2.0
+    worker_lease_minutes: int = 15
+    worker_max_attempts: int = 5
+    worker_retry_backoff_seconds: float = 30.0  # 30s, 60s, 120s, 240s between attempts
+
+    # --- Rate limiting (per user, per process) --------------------------------
+    rate_limit_queries_per_minute: int = 20
+    rate_limit_uploads_per_hour: int = 30
+
+    # --- Observability ---------------------------------------------------------
+    sentry_dsn: SecretStr = SecretStr("")
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [o.strip() for o in self.cors_allowed_origins.split(",") if o.strip()]
+
+    @property
+    def effective_embedding_key(self) -> str:
+        key = self.embedding_api_key.get_secret_value()
+        return key or self.llm_api_key.get_secret_value()
+
+    @model_validator(mode="after")
+    def _validate_required(self) -> Settings:
+        problems: list[str] = []
+        prod = self.environment == "production"
+
+        if prod and self.auth_disabled:
+            problems.append("AUTH_DISABLED must be false in production.")
+        if not self.auth_disabled and not self.supabase_url:
+            problems.append("SUPABASE_URL is required when auth is enabled.")
+        if self.storage_backend == "supabase" and (
+            not self.supabase_url or not self.supabase_secret_key.get_secret_value()
+        ):
+            problems.append("SUPABASE_URL and SUPABASE_SECRET_KEY are required for Supabase Storage.")
+        if self.llm_provider == "openai_compatible" and not self.llm_api_key.get_secret_value():
+            problems.append("LLM_API_KEY is required (e.g. a Google AI Studio key for Gemini).")
+        if self.embedding_provider in ("gemini", "openai_compatible") and not self.effective_embedding_key:
+            problems.append("EMBEDDING_API_KEY (or LLM_API_KEY) is required for embeddings.")
+        if self.reranker_provider == "cohere" and not self.cohere_api_key.get_secret_value():
+            problems.append("COHERE_API_KEY is required when RERANKER_PROVIDER=cohere.")
+        if self.web_search_provider == "tavily" and not self.tavily_api_key.get_secret_value():
+            problems.append("TAVILY_API_KEY is required when WEB_SEARCH_PROVIDER=tavily.")
+        if prod and "fake" in (
+            self.llm_provider, self.embedding_provider, self.reranker_provider, self.web_search_provider
+        ):
+            problems.append("Fake providers are for tests only and are not allowed in production.")
+        if self.child_chunk_overlap >= self.child_chunk_tokens:
+            problems.append("CHILD_CHUNK_OVERLAP must be smaller than CHILD_CHUNK_TOKENS.")
+        if self.rerank_top_k > self.retrieval_candidates:
+            problems.append("RERANK_TOP_K cannot exceed RETRIEVAL_CANDIDATES.")
+
+        if problems:
+            raise ValueError("Invalid configuration:\n  - " + "\n  - ".join(problems))
+        return self
 
 
 @lru_cache
 def get_settings() -> Settings:
-    """Cached settings singleton. `lru_cache` ensures the .env file is
-    parsed exactly once per process.
-    """
-    settings = Settings()
-    logger.debug("Loaded settings: %s", settings.model_dump(exclude_none=True))
-    return settings
+    return Settings()

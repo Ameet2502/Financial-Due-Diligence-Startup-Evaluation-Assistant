@@ -1,21 +1,19 @@
+[project]
+name = "financerag-backend"
+version = "2.0.0"
+requires-python = ">=3.12"
+
 [tool.ruff]
-line-length = 100
-target-version = "py311"
+line-length = 120
+target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "N", "UP", "B"]
+select = ["E", "F", "W", "I", "N", "UP", "B", "S", "BLE"]
+ignore = ["S101", "S608", "B008"]
 
-[tool.ruff.lint.flake8-bugbear]
-# FastAPI's DI pattern requires calling Depends()/Query()/Path() as an
-# argument default; that's idiomatic here, not the mutable-default-argument
-# bug B008 exists to catch.
-extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Path"]
-
-[tool.black]
-line-length = 100
-target-version = ["py311"]
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "BLE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-asyncio_mode = "auto"
-asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["ignore::DeprecationWarning"]

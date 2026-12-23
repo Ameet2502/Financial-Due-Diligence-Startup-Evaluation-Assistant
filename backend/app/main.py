@@ -1,137 +1,132 @@
-"""FastAPI application entrypoint.
+"""FastAPI application: wiring, middleware and lifecycle.
 
-Builds every heavy client (embeddings, Qdrant, BM25 index, cross-encoder
-reranker, generation client) exactly once during startup via the `lifespan`
-context manager and stores them on `app.state`, so a request never pays the
-cost of re-instantiating a model.
+Startup order: config validated -> logging -> DB pool -> providers built and
+checked (embedding size must match the DB) -> background worker started.
+Shutdown stops the worker cleanly and closes the pool.
 """
 
+from __future__ import annotations
+
 import logging
+import time
+import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
-from tenacity import retry, stop_after_attempt, wait_exponential
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1.router import api_router
-from app.core.config import get_settings
-from app.core.exceptions import register_exception_handlers
-from app.core.logging_config import setup_logging
-from app.core.observability import init_observability
-from app.ingestion.chunking import ParentChildChunker
-from app.ingestion.parent_store import ParentDocumentStore
-from app.llm.embeddings import EmbeddingClient
-from app.llm.generation import GenerationClient
-from app.retrieval.dense_retriever import DenseRetriever
-from app.retrieval.hybrid_retriever import HybridRetriever
-from app.retrieval.reranker import CrossEncoderReranker
-from app.retrieval.sparse_retriever import BM25Index
-from app.services.ingestion_service import IngestionService
-from app.services.query_service import QueryService
-from app.vectorstore.qdrant_store import QdrantStore
+from app.api.deps import Services
+from app.api.routes import api_router, health_router
+from app.core.config import Settings, get_settings
+from app.core.errors import register_exception_handlers
+from app.core.logging import request_id_var, setup_logging, user_id_var
+from app.db.pool import close_pool, init_pool
+from app.llm.chat import build_chat_model
+from app.llm.embeddings import build_embedding_provider
+from app.retrieval.reranker import build_reranker
+from app.services.ingestion import IngestionService
+from app.services.query import QueryService
+from app.services.storage import build_storage
+from app.services.websearch import build_web_search
+from app.services.worker import IngestionWorker
 
 logger = logging.getLogger(__name__)
 
 
-@retry(stop=stop_after_attempt(6), wait=wait_exponential(multiplier=1, min=2, max=30))
-def _ensure_collection_with_retry(
-    vector_store: QdrantStore, embedding_client: EmbeddingClient
-) -> None:
-    """`docker-compose.yml` already waits for Qdrant's healthcheck and for
-    the Ollama model pull to complete before starting this container, so
-    this should normally succeed on the first try. The retry is
-    defense-in-depth for the case where either is a little slower than its
-    healthcheck suggests - roughly a minute of backoff before giving up,
-    rather than one silent attempt.
-    """
-    vector_store.ensure_collection(embedding_client.dimension)
+def build_services(settings: Settings) -> Services:
+    storage = build_storage(settings)
+    embeddings = build_embedding_provider(settings)
+    embeddings.check_dimension()
+    reranker = build_reranker(settings)
+    chat = build_chat_model(settings)
+    web = build_web_search(settings)
+    ingestion = IngestionService(settings, storage, embeddings)
+    query = QueryService(settings, embeddings, reranker, chat, web)
+    services = Services(settings, storage, embeddings, reranker, chat, web, ingestion, query)
+    services.llm_ok = _probe_llm(chat)
+    return services
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    settings = get_settings()
-    setup_logging(settings.log_level)
-    init_observability(settings)
-
-    logger.info("Initializing embedding client (%s)...", settings.embedding_model)
-    embedding_client = EmbeddingClient(
-        model=settings.embedding_model, base_url=settings.ollama_base_url
-    )
-
-    logger.info("Initializing Qdrant store (%s)...", settings.qdrant_url)
-    vector_store = QdrantStore(
-        url=settings.qdrant_url, collection_name=settings.qdrant_collection_name
-    )
+def _probe_llm(chat) -> bool:  # type: ignore[no-untyped-def]
+    """One tiny call at startup so a wrong model name or key shows up in the
+    logs and on /readyz immediately, instead of on the first user question.
+    Does not stop startup (a provider blip should not crash-loop the API)."""
     try:
-        _ensure_collection_with_retry(vector_store, embedding_client)
-    except Exception:
-        # Deliberately not swallowed as a mere warning: with no collection,
-        # every ingest/query request will fail outright, and there is no
-        # other retry path in this codebase - restarting the container
-        # (docker-compose's `restart: unless-stopped`) is the actual
-        # recovery mechanism once Qdrant/Ollama are reachable.
-        logger.error(
-            "Could not create/confirm the Qdrant collection after retrying. "
-            "Ingestion and query requests will fail until this is resolved "
-            "and the backend container restarts.",
-            exc_info=True,
-        )
-        raise
+        chat.complete([{"role": "user", "content": "Reply with OK."}], max_tokens=5)
+        return True
+    except Exception:  # noqa: BLE001
+        logger.error("LLM startup check failed: check LLM_MODEL, LLM_BASE_URL and LLM_API_KEY", exc_info=True)
+        return False
 
-    bm25_index = BM25Index(index_dir=settings.bm25_index_dir)
-    parent_store = ParentDocumentStore(storage_dir=settings.parent_store_dir)
-    chunker = ParentChildChunker(
-        parent_chunk_size=settings.parent_chunk_size,
-        child_chunk_size=settings.chunk_size,
-        child_chunk_overlap=settings.chunk_overlap,
+
+def _init_sentry(settings: Settings) -> None:
+    dsn = settings.sentry_dsn.get_secret_value()
+    if dsn:
+        import sentry_sdk
+
+        sentry_sdk.init(dsn=dsn, environment=settings.environment, traces_sample_rate=0.1,
+                        send_default_pii=False)
+
+
+def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    setup_logging(settings.log_level)
+    _init_sentry(settings)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        init_pool(settings)
+        svc = services or build_services(settings)
+        if settings.worker_enabled and svc.worker is None:
+            svc.worker = IngestionWorker(settings, svc.ingestion)
+            svc.worker.start()
+        app.state.services = svc
+        logger.info("startup complete", extra={"environment": settings.environment,
+                                                "reranker": svc.reranker.name, "llm": svc.chat.model})
+        yield
+        if svc.worker is not None:
+            svc.worker.stop()
+        close_pool()
+        logger.info("shutdown complete")
+
+    app = FastAPI(
+        title="FinanceRAG API",
+        description="Financial due-diligence Q&A over your documents, with cited answers.",
+        version="2.0.0",
+        lifespan=lifespan,
     )
-
-    logger.info("Loading cross-encoder reranker (%s)...", settings.reranker_model)
-    reranker = CrossEncoderReranker(model_name=settings.reranker_model)
-
-    generation_client = GenerationClient(
-        model=settings.llm_model,
-        base_url=settings.ollama_base_url,
-        temperature=settings.llm_temperature,
-    )
-
-    dense_retriever = DenseRetriever(embedding_client, vector_store)
-    hybrid_retriever = HybridRetriever(
-        dense_retriever=dense_retriever,
-        sparse_index=bm25_index,
-        dense_weight=settings.hybrid_dense_weight,
-        sparse_weight=settings.hybrid_sparse_weight,
-    )
-
     app.state.settings = settings
-    app.state.embedding_client = embedding_client
-    app.state.vector_store = vector_store
-    app.state.ingestion_service = IngestionService(
-        embedding_client=embedding_client,
-        vector_store=vector_store,
-        bm25_index=bm25_index,
-        parent_store=parent_store,
-        chunker=chunker,
-    )
-    app.state.query_service = QueryService(
-        hybrid_retriever=hybrid_retriever,
-        reranker=reranker,
-        parent_store=parent_store,
-        generation_client=generation_client,
-        top_k_retrieval=settings.top_k_retrieval,
-        top_k_reranked=settings.top_k_reranked,
+    register_exception_handlers(app)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     )
 
-    logger.info("Startup complete.")
-    yield
-    logger.info("Shutting down.")
+    @app.middleware("http")
+    async def request_context(request: Request, call_next):  # type: ignore[no-untyped-def]
+        rid = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
+        request_id_var.set(rid[:64])
+        user_id_var.set("-")
+        started = time.perf_counter()
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id_var.get()
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.path not in ("/healthz", "/readyz"):
+            logger.info("request", extra={"method": request.method, "path": request.url.path,
+                                           "status": response.status_code,
+                                           "ms": round((time.perf_counter() - started) * 1000, 1)})
+        return response
+
+    app.include_router(health_router)
+    app.include_router(api_router)
+    return app
 
 
-app = FastAPI(
-    title="Financial Due Diligence & Startup Evaluation Assistant",
-    description="Hybrid RAG API for SEC filings, financial memos, and pitch decks.",
-    version="0.1.0",
-    lifespan=lifespan,
-)
-
-register_exception_handlers(app)
-app.include_router(api_router, prefix="/api/v1")
+def app_factory() -> FastAPI:  # used by uvicorn --factory
+    return create_app()

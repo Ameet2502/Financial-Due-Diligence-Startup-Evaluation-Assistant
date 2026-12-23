@@ -1,58 +1,164 @@
-"""Ollama embedding client wrapper (nomic-embed-text by default).
+"""Embedding providers.
 
-Thin wrapper rather than using `langchain_ollama.OllamaEmbeddings` directly
-everywhere so the rest of the codebase depends on a small interface
-(`embed_documents` / `embed_query` / `dimension`) instead of a specific
-LangChain class - swapping embedding backends later touches one file.
+* gemini: Google's native REST API (`batchEmbedContents`) with task types
+  (RETRIEVAL_DOCUMENT vs RETRIEVAL_QUERY) and a fixed output size.
+* openai_compatible: any OpenAI-style /embeddings endpoint (OpenAI, Together,
+  Ollama...), passing `dimensions` so the vector size matches the database.
+* fake: deterministic bag-of-words hashing, for tests only.
+
+Every provider is checked at startup: the returned vector size must equal
+EMBEDDING_DIM (the database column size), or the app refuses to start.
 """
 
+from __future__ import annotations
+
+import hashlib
 import logging
+import math
+import re
+from abc import ABC, abstractmethod
 
-from langchain_ollama import OllamaEmbeddings
-from tenacity import retry, stop_after_attempt, wait_exponential
+import httpx
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
-from app.core.exceptions import VectorStoreError
+from app.core.config import Settings
+from app.core.errors import UpstreamError
 
 logger = logging.getLogger(__name__)
 
 
-class EmbeddingClient:
-    def __init__(self, model: str, base_url: str) -> None:
-        self._model_name = model
-        self._client = OllamaEmbeddings(model=model, base_url=base_url)
-        self._dimension: int | None = None
+def _is_retryable(exc: BaseException) -> bool:
+    if isinstance(exc, httpx.TransportError):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code == 429 or exc.response.status_code >= 500
+    return False
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=8))
+
+_retry = retry(
+    retry=retry_if_exception(_is_retryable),
+    stop=stop_after_attempt(5),
+    wait=wait_exponential(multiplier=1, min=1, max=20),
+    reraise=True,
+)
+
+
+def _normalize(vec: list[float]) -> list[float]:
+    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+    return [v / norm for v in vec]
+
+
+class EmbeddingProvider(ABC):
+    def __init__(self, dim: int, batch_size: int) -> None:
+        self.dim = dim
+        self.batch_size = batch_size
+
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        if not texts:
-            return []
-        try:
-            return self._client.embed_documents(texts)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Embedding %d documents failed: %s", len(texts), exc)
-            raise
+        out: list[list[float]] = []
+        for start in range(0, len(texts), self.batch_size):
+            out.extend(self._safe_embed(texts[start : start + self.batch_size], is_query=False))
+        return out
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=8))
     def embed_query(self, text: str) -> list[float]:
-        try:
-            return self._client.embed_query(text)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Embedding query failed: %s", exc)
-            raise
+        return self._safe_embed([text], is_query=True)[0]
 
-    @property
-    def dimension(self) -> int:
-        """Embedding vector size, probed lazily from the live model so the
-        Qdrant collection is always created with the correct size even if
-        `EMBEDDING_MODEL` changes.
-        """
-        if self._dimension is None:
-            try:
-                probe = self.embed_query("dimension probe")
-            except Exception as exc:  # noqa: BLE001
-                raise VectorStoreError(
-                    f"Could not determine embedding dimension for '{self._model_name}': {exc}"
-                ) from exc
-            self._dimension = len(probe)
-            logger.info("Detected embedding dimension %d for %s", self._dimension, self._model_name)
-        return self._dimension
+    def check_dimension(self) -> None:
+        got = len(self.embed_query("dimension check"))
+        if got != self.dim:
+            raise RuntimeError(
+                f"Embedding model returned {got} dimensions but EMBEDDING_DIM / the database use "
+                f"{self.dim}. Fix the model settings or migrate the vector column."
+            )
+
+    def _safe_embed(self, texts: list[str], *, is_query: bool) -> list[list[float]]:
+        """Call the provider, turning transport/HTTP failures into UpstreamError."""
+        try:
+            vectors = self._embed(texts, is_query=is_query)
+        except httpx.HTTPStatusError as exc:
+            logger.error("embedding api error", extra={"status": exc.response.status_code})
+            raise UpstreamError(f"Embedding API returned {exc.response.status_code}.") from exc
+        except httpx.TransportError as exc:
+            raise UpstreamError("Embedding API unreachable.") from exc
+        if len(vectors) != len(texts):
+            raise UpstreamError("Embedding API returned the wrong number of vectors.")
+        return vectors
+
+    @abstractmethod
+    def _embed(self, texts: list[str], *, is_query: bool) -> list[list[float]]: ...
+
+
+class GeminiEmbeddings(EmbeddingProvider):
+    def __init__(self, settings: Settings) -> None:
+        super().__init__(settings.embedding_dim, min(settings.embedding_batch_size, 100))
+        self._model = settings.embedding_model
+        self._client = httpx.Client(
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+            headers={"x-goog-api-key": settings.effective_embedding_key},
+            timeout=60.0,
+        )
+
+    @_retry
+    def _embed(self, texts: list[str], *, is_query: bool) -> list[list[float]]:
+        task = "RETRIEVAL_QUERY" if is_query else "RETRIEVAL_DOCUMENT"
+        body = {
+            "requests": [
+                {
+                    "model": f"models/{self._model}",
+                    "content": {"parts": [{"text": t}]},
+                    "taskType": task,
+                    "outputDimensionality": self.dim,
+                }
+                for t in texts
+            ]
+        }
+        resp = self._client.post(f"/models/{self._model}:batchEmbedContents", json=body)
+        resp.raise_for_status()
+        # Gemini only normalises full-size (3072) vectors; normalise smaller ones.
+        return [_normalize(e["values"]) for e in resp.json()["embeddings"]]
+
+
+class OpenAICompatibleEmbeddings(EmbeddingProvider):
+    def __init__(self, settings: Settings) -> None:
+        super().__init__(settings.embedding_dim, settings.embedding_batch_size)
+        self._model = settings.embedding_model
+        self._client = httpx.Client(
+            base_url=settings.embedding_base_url.rstrip("/"),
+            headers={"Authorization": f"Bearer {settings.effective_embedding_key}"},
+            timeout=60.0,
+        )
+
+    @_retry
+    def _embed(self, texts: list[str], *, is_query: bool) -> list[list[float]]:
+        resp = self._client.post(
+            "/embeddings", json={"model": self._model, "input": texts, "dimensions": self.dim}
+        )
+        resp.raise_for_status()
+        data = sorted(resp.json()["data"], key=lambda d: d["index"])
+        return [_normalize(d["embedding"]) for d in data]
+
+
+class FakeEmbeddings(EmbeddingProvider):
+    """Deterministic hashed bag-of-words vectors: texts sharing words are
+    close, so retrieval tests behave meaningfully without any API."""
+
+    _word = re.compile(r"[a-z0-9]+")
+
+    def _embed(self, texts: list[str], *, is_query: bool) -> list[list[float]]:
+        out = []
+        for text in texts:
+            vec = [0.0] * self.dim
+            for word in self._word.findall(text.lower()):
+                h = int(hashlib.md5(word.encode(), usedforsecurity=False).hexdigest(), 16)
+                vec[h % self.dim] += 1.0 if (h >> 8) % 2 else -1.0
+            if not any(vec):
+                vec[0] = 1.0
+            out.append(_normalize(vec))
+        return out
+
+
+def build_embedding_provider(settings: Settings) -> EmbeddingProvider:
+    if settings.embedding_provider == "gemini":
+        return GeminiEmbeddings(settings)
+    if settings.embedding_provider == "openai_compatible":
+        return OpenAICompatibleEmbeddings(settings)
+    return FakeEmbeddings(settings.embedding_dim, settings.embedding_batch_size)

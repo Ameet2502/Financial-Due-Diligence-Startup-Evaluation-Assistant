@@ -1,35 +1,36 @@
-"""FastAPI dependency providers.
+"""Shared service container, built once at startup (no request ever reloads
+a model or reopens a client)."""
 
-Heavy clients (embedding client, Qdrant client, cross-encoder model,
-BM25 index) are constructed once at application startup and stored on
-`app.state` - these thin functions just hand them to endpoints, so nothing
-gets re-instantiated per request.
-"""
+from __future__ import annotations
+
+from dataclasses import dataclass
 
 from fastapi import Request
 
 from app.core.config import Settings
-from app.llm.embeddings import EmbeddingClient
-from app.services.ingestion_service import IngestionService
-from app.services.query_service import QueryService
-from app.vectorstore.qdrant_store import QdrantStore
+from app.llm.chat import ChatModel
+from app.llm.embeddings import EmbeddingProvider
+from app.retrieval.reranker import Reranker
+from app.services.ingestion import IngestionService
+from app.services.query import QueryService
+from app.services.storage import FileStorage
+from app.services.websearch import WebSearch
+from app.services.worker import IngestionWorker
 
 
-def get_settings_dep(request: Request) -> Settings:
-    return request.app.state.settings
+@dataclass
+class Services:
+    settings: Settings
+    storage: FileStorage
+    embeddings: EmbeddingProvider
+    reranker: Reranker
+    chat: ChatModel
+    web: WebSearch
+    ingestion: IngestionService
+    query: QueryService
+    worker: IngestionWorker | None = None
+    llm_ok: bool | None = None  # result of the startup probe of the chat model
 
 
-def get_embedding_client(request: Request) -> EmbeddingClient:
-    return request.app.state.embedding_client
-
-
-def get_vector_store(request: Request) -> QdrantStore:
-    return request.app.state.vector_store
-
-
-def get_ingestion_service(request: Request) -> IngestionService:
-    return request.app.state.ingestion_service
-
-
-def get_query_service(request: Request) -> QueryService:
-    return request.app.state.query_service
+def get_services(request: Request) -> Services:
+    return request.app.state.services
