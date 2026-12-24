@@ -7,7 +7,7 @@ import uuid
 import pymupdf
 import pytest
 
-from app.core.config import Settings
+from app.core.config import Settings, normalize_database_url
 from app.core.errors import PayloadTooLargeError, RateLimitedError, UnsupportedFileError
 from app.core.ratelimit import RateLimiter
 from app.ingestion.chunking import ParentChildChunker
@@ -203,3 +203,28 @@ def test_local_storage_blocks_path_traversal(tmp_path) -> None:  # noqa: ANN001
     assert store.get("user/doc.pdf") == b"%PDF-1.4"
     with pytest.raises(ValueError):
         store.put("../escape.pdf", b"x")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # @ and other URL characters inside the password are encoded once
+        (
+            "postgresql://postgres.ref:p@ss/w#rd?x@aws-0-ap-south-1.pooler.supabase.com:5432/postgres",
+            "postgresql://postgres.ref:p%40ss%2Fw%23rd%3Fx@aws-0-ap-south-1.pooler.supabase.com:5432/postgres",
+        ),
+        # already-encoded passwords are left as they are
+        (
+            "postgresql://postgres.ref:p%40ss@host:5432/postgres",
+            "postgresql://postgres.ref:p%40ss@host:5432/postgres",
+        ),
+        # plain passwords and URLs without credentials are unchanged
+        ("postgresql://postgres:postgres@localhost:5432/postgres", "postgresql://postgres:postgres@localhost:5432/postgres"),
+        ("postgresql:///postgres?host=/tmp", "postgresql:///postgres?host=/tmp"),
+    ],
+)
+def test_database_url_credentials_are_encoded(raw: str, expected: str, tmp_path) -> None:
+    from tests.conftest import make_settings
+
+    assert normalize_database_url(raw) == expected
+    assert make_settings(raw, tmp_path).database_url.get_secret_value() == expected

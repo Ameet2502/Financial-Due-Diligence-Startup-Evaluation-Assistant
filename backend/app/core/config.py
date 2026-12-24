@@ -9,9 +9,31 @@ from __future__ import annotations
 
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import quote, unquote
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def normalize_database_url(url: str) -> str:
+    """Percent-encode the user name and password of a Postgres URL.
+
+    Database passwords often contain characters such as @ : / # ? that break
+    URL parsing when pasted raw (an @ in the password makes the driver read
+    the rest of the password as the host name). The host part never contains
+    an @, so everything before the LAST @ is the user:password part. Values
+    that are already encoded are decoded first, so encoding happens once.
+    """
+    scheme, sep, rest = url.partition("://")
+    if not sep or not scheme.startswith("postgres") or "@" not in rest:
+        return url
+    userinfo, _, hostpart = rest.rpartition("@")
+    user, colon, password = userinfo.partition(":")
+
+    def enc(value: str) -> str:
+        return quote(unquote(value), safe="")
+
+    return f"{scheme}://{enc(user)}{colon}{enc(password)}@{hostpart}"
 
 
 class Settings(BaseSettings):
@@ -123,6 +145,11 @@ class Settings(BaseSettings):
     def effective_embedding_key(self) -> str:
         key = self.embedding_api_key.get_secret_value()
         return key or self.llm_api_key.get_secret_value()
+
+    @field_validator("database_url", mode="after")
+    @classmethod
+    def _encode_database_credentials(cls, value: SecretStr) -> SecretStr:
+        return SecretStr(normalize_database_url(value.get_secret_value()))
 
     @model_validator(mode="after")
     def _validate_required(self) -> Settings:
