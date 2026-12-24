@@ -18,15 +18,14 @@ import re
 import pymupdf
 
 from app.core.errors import DocumentProcessingError, PayloadTooLargeError, UnsupportedFileError
+from app.core.text import clean_text
+from app.ingestion.borderless import find_borderless_tables
 from app.models import ContentType, PageBlock
 
 logger = logging.getLogger(__name__)
 
 _PDF_MAGIC = b"%PDF-"
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._ ()-]+")
-_NUMERIC_CELL = re.compile(
-    r"^[$\u20ac\u00a3\u20b9(+\u2212-]*\s*\d[\d,.]*\s*(?:%|x|bps|m|bn|k)?\)?$|^[-\u2013\u2014]$", re.I)
-_NUMERIC_TOKEN = re.compile(r"\d[\d,.]*")
 _CAPTION_GAP = 60.0  # points between a table and the heading above it
 _CAPTION_CHARS = 240
 
@@ -87,28 +86,14 @@ def _caption(text_blocks: list[tuple], bbox: tuple[float, float, float, float]) 
     return " ".join(lines)[-_CAPTION_CHARS:].strip()
 
 
-def _is_financial_grid(rows: list[list[str | None]]) -> bool:
-    """Guards the borderless-table detector, which also fires on ordinary prose."""
-    cells = [[(c or "").strip() for c in row] for row in rows]
-    if len(cells) < 3 or max(len(r) for r in cells) < 2:
-        return False
-    body = [c for row in cells[1:] for c in row[1:] if c]
-    numeric = sum(bool(_NUMERIC_CELL.match(c)) for c in body)
-    labelled = sum(bool(re.search(r"[A-Za-z]{3}", row[0])) for row in cells[1:])
-    return len(body) >= 4 and numeric / len(body) >= 0.7 and labelled / (len(cells) - 1) >= 0.7
+def _find_tables(page: pymupdf.Page) -> list[tuple[list[list[str | None]], tuple[float, ...]]]:
+    """(rows, bbox). Most filings print statements without lines, so a
+    page can hold ruled tables, borderless ones, or both.
 
-
-def _find_tables(page: pymupdf.Page) -> list[tuple[list[list[str | None]], tuple[float, ...], bool]]:
-    """(rows, bbox, ruled). Ruled tables first; most filings print borderless
-    statements, so fall back to column alignment when a page has no ruled one."""
-    found = [(t.extract(), tuple(t.bbox), True) for t in page.find_tables().tables]
-    if found:
-        return found
-    if len(_NUMERIC_TOKEN.findall(page.get_text("text"))) < 8:
-        return []
-    return [(rows, tuple(t.bbox), False)
-            for t in page.find_tables(vertical_strategy="text", horizontal_strategy="text").tables
-            if _is_financial_grid(rows := t.extract())]
+    use_layout=False: the default loads an ML layout model (about 300 MB of RAM
+    and 6x slower), which would run a 512 MB server out of memory."""
+    ruled = [(t.extract(), tuple(t.bbox)) for t in page.find_tables(use_layout=False).tables]
+    return ruled + find_borderless_tables(page, exclude=[bbox for _, bbox in ruled])
 
 
 def extract_blocks(content: bytes) -> tuple[list[PageBlock], int]:
@@ -127,16 +112,15 @@ def extract_blocks(content: bytes) -> tuple[list[PageBlock], int]:
             except Exception:  # noqa: BLE001 - table detection is best effort
                 logger.warning("table detection failed", extra={"page": index}, exc_info=True)
                 tables = []
-            text_blocks = [b for b in page.get_text("blocks") if b[6] == 0 and b[4].strip()]
+            text_blocks = [(*b[:4], clean_text(b[4]), *b[5:]) for b in page.get_text("blocks")
+                           if b[6] == 0 and b[4].strip()]
             page_tables: list[PageBlock] = []
             in_table: set[int] = set()
-            for rows, bbox, ruled in tables:
-                table_text = _table_to_text(rows)
+            for rows, bbox in tables:
+                table_text = clean_text(_table_to_text(rows))
                 if not table_text.strip():
                     continue
                 page_tables.append(PageBlock(index, table_text, ContentType.TABLE, _caption(text_blocks, bbox)))
-                if not ruled:
-                    continue  # alignment guesses can miss text, so the page keeps its own copy
                 # Plain text extraction prints a table as a jumble of cells. Drop those
                 # blocks, but only when every word is safely inside the table's own chunk.
                 table_words = set(_words(table_text))
