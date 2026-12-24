@@ -3,7 +3,8 @@ a model or reopens a client)."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 
 from fastapi import Request
 
@@ -30,6 +31,10 @@ class Services:
     query: QueryService
     worker: IngestionWorker | None = None
     llm_ok: bool | None = None  # result of the startup probe of the chat model
+    upload_slots: threading.BoundedSemaphore = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.upload_slots = threading.BoundedSemaphore(self.settings.max_concurrent_uploads)
 
 
 def get_services(request: Request) -> Services:
