@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -90,7 +93,34 @@ class IngestionService:
         with connection() as conn:
             repo.touch_job(conn, document_id, attempt)
 
+    @contextmanager
+    def _keep_lease(self, document_id: UUID, attempt: int) -> Iterator[None]:
+        """Renew the lease in the background for as long as the job runs, so
+        the lease can be short and a crashed job is retried within minutes."""
+        done = threading.Event()
+
+        def beat() -> None:
+            while not done.wait(30):
+                try:
+                    self._heartbeat(document_id, attempt)
+                except repo.LeaseLostError:
+                    return  # save_chunks makes the final ownership check
+                except Exception:  # noqa: BLE001 - a DB blip; try again on the next beat
+                    logger.warning("lease heartbeat failed", exc_info=True)
+
+        thread = threading.Thread(target=beat, name="lease-heartbeat", daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            done.set()
+            thread.join(timeout=5)
+
     def process(self, job: dict[str, Any]) -> None:
+        with self._keep_lease(job["id"], job["attempts"]):
+            self._process(job)
+
+    def _process(self, job: dict[str, Any]) -> None:
         """Process one claimed job. Records success or failure itself."""
         document_id: UUID = job["id"]
         user_id: UUID = job["user_id"]

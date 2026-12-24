@@ -20,6 +20,7 @@ the model say so rather than guess.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -29,7 +30,7 @@ from uuid import UUID
 from app.answering.calculator import CalcStream
 from app.answering.verify import AnswerChecks, check_answer
 from app.core.config import Settings
-from app.core.errors import AppError
+from app.core.errors import AppError, ServiceUnavailableError
 from app.db import repository as repo
 from app.db.pool import connection
 from app.llm.chat import ChatModel, Message
@@ -102,6 +103,7 @@ class QueryService:
         self._reranker = reranker
         self._chat = chat
         self._web = web
+        self._slots = threading.BoundedSemaphore(settings.max_concurrent_queries)
 
     # ------------------------------------------------------------------ helpers
 
@@ -164,7 +166,17 @@ class QueryService:
     # ------------------------------------------------------------------ main entry
 
     def _run(self, q: QueryInput) -> Iterator[dict[str, Any]]:
-        """The pipeline. Raises AppError on failure; always writes the audit log."""
+        """Load shedding: past max_concurrent_queries, say "busy" at once rather
+        than queueing until everything (uploads, document lists) stalls."""
+        if not self._slots.acquire(blocking=False):
+            raise ServiceUnavailableError("The server is busy right now. Please try again in a few seconds.")
+        try:
+            yield from self._pipeline(q)
+        finally:
+            self._slots.release()
+
+    def _pipeline(self, q: QueryInput) -> Iterator[dict[str, Any]]:
+        """Raises AppError on failure; always writes the audit log."""
         timer = Timer()
         history = self._clean_history(q.history)
         rewritten: str | None = None
