@@ -19,12 +19,15 @@ import re
 from abc import ABC, abstractmethod
 
 import httpx
-from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, wait_exponential
 
 from app.core.config import Settings
-from app.core.errors import UpstreamError
+from app.core.errors import AI_LIMIT_DETAIL, UpstreamError
 
 logger = logging.getLogger(__name__)
+
+QUERY_TIMEOUT = 15.0  # a user is waiting
+BATCH_TIMEOUT = 60.0  # background work
 
 
 def _is_retryable(exc: BaseException) -> bool:
@@ -37,7 +40,8 @@ def _is_retryable(exc: BaseException) -> bool:
 
 _retry = retry(
     retry=retry_if_exception(_is_retryable),
-    stop=stop_after_attempt(5),
+    # documents wait in the background; a user is waiting for a question
+    stop=lambda state: state.attempt_number >= (2 if state.kwargs.get("is_query") else 5),
     wait=wait_exponential(multiplier=1, min=1, max=20),
     reraise=True,
 )
@@ -76,6 +80,8 @@ class EmbeddingProvider(ABC):
             vectors = self._embed(texts, is_query=is_query)
         except httpx.HTTPStatusError as exc:
             logger.error("embedding api error", extra={"status": exc.response.status_code})
+            if exc.response.status_code == 429:
+                raise UpstreamError(AI_LIMIT_DETAIL) from exc
             raise UpstreamError(f"Embedding API returned {exc.response.status_code}.") from exc
         except httpx.TransportError as exc:
             raise UpstreamError("Embedding API unreachable.") from exc
@@ -94,7 +100,7 @@ class GeminiEmbeddings(EmbeddingProvider):
         self._client = httpx.Client(
             base_url="https://generativelanguage.googleapis.com/v1beta",
             headers={"x-goog-api-key": settings.effective_embedding_key},
-            timeout=60.0,
+            timeout=BATCH_TIMEOUT,
         )
 
     @_retry
@@ -111,7 +117,8 @@ class GeminiEmbeddings(EmbeddingProvider):
                 for t in texts
             ]
         }
-        resp = self._client.post(f"/models/{self._model}:batchEmbedContents", json=body)
+        resp = self._client.post(f"/models/{self._model}:batchEmbedContents", json=body,
+                                 timeout=QUERY_TIMEOUT if is_query else BATCH_TIMEOUT)
         resp.raise_for_status()
         # Gemini only normalises full-size (3072) vectors; normalise smaller ones.
         return [_normalize(e["values"]) for e in resp.json()["embeddings"]]
@@ -124,13 +131,14 @@ class OpenAICompatibleEmbeddings(EmbeddingProvider):
         self._client = httpx.Client(
             base_url=settings.embedding_base_url.rstrip("/"),
             headers={"Authorization": f"Bearer {settings.effective_embedding_key}"},
-            timeout=60.0,
+            timeout=BATCH_TIMEOUT,
         )
 
     @_retry
     def _embed(self, texts: list[str], *, is_query: bool) -> list[list[float]]:
         resp = self._client.post(
-            "/embeddings", json={"model": self._model, "input": texts, "dimensions": self.dim}
+            "/embeddings", json={"model": self._model, "input": texts, "dimensions": self.dim},
+            timeout=QUERY_TIMEOUT if is_query else BATCH_TIMEOUT,
         )
         resp.raise_for_status()
         data = sorted(resp.json()["data"], key=lambda d: d["index"])

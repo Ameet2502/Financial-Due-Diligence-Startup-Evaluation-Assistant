@@ -41,6 +41,7 @@ def init_pool(settings: Settings) -> ConnectionPool:
             conninfo=settings.database_url.get_secret_value(),
             min_size=settings.db_pool_min_size,
             max_size=settings.db_pool_max_size,
+            timeout=10,  # fail fast (503) instead of holding a request thread for 30 s
             kwargs={"row_factory": dict_row, "prepare_threshold": None, "connect_timeout": 10},
             configure=_configure,
             check=ConnectionPool.check_connection,
@@ -74,7 +75,7 @@ def connection() -> Iterator[psycopg.Connection]:
 
 def ping() -> bool:
     try:
-        with connection() as conn:
+        with get_pool().connection(timeout=3) as conn:
             conn.execute("select 1")
         return True
     except Exception:  # noqa: BLE001 - health checks report, never raise

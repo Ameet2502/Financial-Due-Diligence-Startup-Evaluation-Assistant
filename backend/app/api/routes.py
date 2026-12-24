@@ -21,6 +21,7 @@ from app.core.errors import (
     NotFoundError,
     PayloadTooLargeError,
     RateLimitedError,
+    ServiceUnavailableError,
     UpstreamError,
 )
 from app.core.ratelimit import rate_limiter
@@ -38,8 +39,12 @@ api_router = APIRouter(prefix="/api/v1")
 
 
 @health_router.get("/healthz")
-def liveness() -> dict[str, str]:
-    """Process is up. Used by the platform to restart a dead container."""
+async def liveness() -> dict[str, str]:
+    """Process is up. Used by the platform to restart a dead container.
+
+    `async` on purpose: it runs on the event loop, so it still answers when
+    every request thread is waiting on a slow model API. As a plain `def` it
+    would time out then, and the platform would restart a healthy server."""
     return {"status": "ok"}
 
 
@@ -78,11 +83,15 @@ def upload_documents(
     items: list[UploadItem] = []
     for upload in files:
         name = upload.filename or "document.pdf"
+        slot = services.upload_slots
+        if not slot.acquire(timeout=60):  # one file in memory at a time; the rest wait on disk
+            raise ServiceUnavailableError("The server is busy with other uploads. Please try again in a minute.")
         try:
             content = upload.file.read(max_bytes + 1)
             if len(content) > max_bytes:
                 raise PayloadTooLargeError(f"File is larger than the {s.max_upload_mb} MB limit.")
             result = services.ingestion.accept_upload(user.id, name, content)
+            del content
             items.append(UploadItem(filename=name, document=DocumentOut(**result.document),
                                     duplicate=not result.created))
         except (UpstreamError, RateLimitedError):
@@ -90,6 +99,7 @@ def upload_documents(
         except AppError as exc:
             items.append(UploadItem(filename=name, error=exc.detail))  # bad file: report per item
         finally:
+            slot.release()
             upload.file.close()
     return UploadResponse(items=items)
 
@@ -138,7 +148,7 @@ def delete_document(
 def _to_input(body: QueryRequest, user: CurrentUser) -> QueryInput:
     return QueryInput(
         user_id=user.id,
-        question=body.question.strip(),
+        question=body.question,
         history=[m.model_dump() for m in body.history],
         document_ids=body.document_ids,
         use_web=body.use_web,

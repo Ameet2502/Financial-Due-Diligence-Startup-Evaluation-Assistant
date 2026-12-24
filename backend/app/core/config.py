@@ -80,7 +80,7 @@ class Settings(BaseSettings):
     llm_model: str = "gemini-3.5-flash-lite"
     llm_temperature: float = Field(default=0.1, ge=0.0, le=1.0)
     llm_max_output_tokens: int = 1024
-    llm_timeout_seconds: float = 60.0
+    llm_timeout_seconds: float = 30.0  # per attempt, and between streamed tokens
 
     # --- Embeddings ------------------------------------------------------------
     embedding_provider: Literal["gemini", "openai_compatible", "fake"] = "gemini"
@@ -131,9 +131,14 @@ class Settings(BaseSettings):
         default=True, description="Run the ingestion worker inside the API process."
     )
     worker_poll_seconds: float = 2.0
-    worker_lease_minutes: int = 15
+    worker_lease_minutes: int = 3  # renewed every 30 s while a job runs
     worker_max_attempts: int = 5
     worker_retry_backoff_seconds: float = 30.0  # 30s, 60s, 120s, 240s between attempts
+
+    # --- Overload protection (per process) ------------------------------------
+    request_threads: int = Field(default=100, ge=10)  # waiting on the LLM/DB, so mostly idle
+    max_concurrent_queries: int = Field(default=60, ge=1)  # the rest get "busy, try again"
+    max_concurrent_uploads: int = Field(default=1, ge=1)  # each holds a whole file in memory
 
     # --- Rate limiting (per user, per process) --------------------------------
     rate_limit_queries_per_minute: int = 20

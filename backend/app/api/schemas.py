@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
+
+from app.core.text import clean_text
 
 
 class DocumentOut(BaseModel):
@@ -36,11 +38,19 @@ class UploadResponse(BaseModel):
 
 class ChatMessage(BaseModel):
     role: Literal["user", "assistant"]
-    content: str = Field(..., max_length=8000)  # empty turns are dropped server-side
+    # empty turns are dropped server-side
+    content: Annotated[str, AfterValidator(clean_text)] = Field(..., max_length=8000)
+
+
+def _clean_question(value: str) -> str:
+    value = clean_text(value).strip()
+    if len(value) < 2:
+        raise ValueError("Please type a question.")
+    return value
 
 
 class QueryRequest(BaseModel):
-    question: str = Field(..., min_length=2, max_length=2000)
+    question: Annotated[str, AfterValidator(_clean_question)] = Field(..., max_length=2000)
     history: list[ChatMessage] = Field(default_factory=list, max_length=40)
     document_ids: list[UUID] | None = Field(default=None, max_length=100)
     use_web: bool = False

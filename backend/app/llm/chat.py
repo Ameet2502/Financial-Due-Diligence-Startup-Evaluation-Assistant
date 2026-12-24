@@ -16,11 +16,19 @@ from collections.abc import Iterator
 import openai
 
 from app.core.config import Settings
-from app.core.errors import UpstreamError
+from app.core.errors import AI_LIMIT_DETAIL, UpstreamError
 
 logger = logging.getLogger(__name__)
 
 Message = dict[str, str]
+
+CUT_OFF_NOTE = "\n\n*(This answer was cut off before it finished. Ask again, or ask a narrower question.)*"
+
+
+def _upstream_error(exc: openai.APIError) -> UpstreamError:
+    if isinstance(exc, openai.RateLimitError):
+        return UpstreamError(AI_LIMIT_DETAIL)
+    return UpstreamError(f"The language model request failed ({type(exc).__name__}).")
 
 
 class ChatModel(ABC):
@@ -42,7 +50,7 @@ class OpenAICompatibleChat(ChatModel):
             api_key=settings.llm_api_key.get_secret_value(),
             base_url=settings.llm_base_url,
             timeout=settings.llm_timeout_seconds,
-            max_retries=3,
+            max_retries=2,
         )
 
     def complete(self, messages: list[Message], *, max_tokens: int | None = None) -> str:
@@ -55,7 +63,7 @@ class OpenAICompatibleChat(ChatModel):
             )
         except openai.APIError as exc:
             logger.error("llm call failed", extra={"error": type(exc).__name__})
-            raise UpstreamError(f"The language model request failed ({type(exc).__name__}).") from exc
+            raise _upstream_error(exc) from exc
         return (resp.choices[0].message.content or "").strip()
 
     def stream(self, messages: list[Message]) -> Iterator[str]:
@@ -67,12 +75,20 @@ class OpenAICompatibleChat(ChatModel):
                 max_tokens=self._max_tokens,
                 stream=True,
             )
+            finish: str | None = None
             for event in stream:
-                if event.choices and event.choices[0].delta and event.choices[0].delta.content:
-                    yield event.choices[0].delta.content
+                if not event.choices:
+                    continue
+                choice = event.choices[0]
+                finish = choice.finish_reason or finish
+                if choice.delta and choice.delta.content:
+                    yield choice.delta.content
+            if finish in (None, "length"):  # connection dropped, or hit the token limit
+                logger.warning("llm answer incomplete", extra={"finish_reason": finish})
+                yield CUT_OFF_NOTE
         except openai.APIError as exc:
             logger.error("llm stream failed", extra={"error": type(exc).__name__})
-            raise UpstreamError(f"The language model request failed ({type(exc).__name__}).") from exc
+            raise _upstream_error(exc) from exc
 
 
 class FakeChat(ChatModel):
