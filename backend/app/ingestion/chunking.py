@@ -6,7 +6,8 @@
 * Parents (large, ~1500 tokens) group consecutive pages and are what the LLM
   reads. Each parent records its page range for accurate citations.
 * Tables are never cut mid-row: a table is its own parent; if it is too big,
-  it is split by rows with the header row repeated in every piece.
+  it is split by rows with the caption and header row repeated in every piece,
+  so "in thousands" and the column names are never separated from the figures.
 """
 
 from __future__ import annotations
@@ -75,6 +76,8 @@ class ParentChildChunker:
         if not rows:
             return
         header, body = rows[0], rows[1:]
+        if block.caption:
+            header = f"{block.caption}\n{header}"
         for parent_rows in self._group_rows(header, body, self.parent_tokens):
             parent_text = "\n".join(parent_rows)
             parent_id = uuid.uuid4()

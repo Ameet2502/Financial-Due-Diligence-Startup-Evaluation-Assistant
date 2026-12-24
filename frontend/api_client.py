@@ -78,6 +78,13 @@ class ApiClient:
     def retry(self, document_id: str) -> None:
         _raise_for(self._client.post(f"/api/v1/documents/{document_id}/retry"))
 
+    @_guard
+    def ask(self, question: str, document_ids: list[str]) -> dict[str, Any]:
+        """One complete (non-streamed) answer, used by the quality check."""
+        resp = self._client.post("/api/v1/query", json={"question": question, "document_ids": document_ids})
+        _raise_for(resp)
+        return resp.json()
+
     def stream_answer(self, payload: dict[str, Any]) -> Iterator[dict[str, Any]]:
         """Yields parsed Server-Sent Events from /query/stream."""
         try:

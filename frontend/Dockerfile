@@ -6,6 +6,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 COPY *.py ./
+COPY sample_data ./sample_data
 COPY .streamlit ./.streamlit
 RUN useradd --create-home --uid 10001 appuser && chown -R appuser /app
 USER appuser

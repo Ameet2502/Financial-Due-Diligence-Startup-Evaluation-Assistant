@@ -59,8 +59,25 @@ class SourceOut(BaseModel):
     snippet: str
 
 
+class CalculationOut(BaseModel):
+    expression: str
+    result: str
+    inputs_verified: bool
+
+
+class ChecksOut(BaseModel):
+    """Code-based checks on the finished answer (see app/answering/verify.py)."""
+
+    status: Literal["verified", "review", "not_found", "no_figures"]
+    unverified_numbers: list[str] = []
+    invalid_citations: list[int] = []
+    uncited: bool = False
+    calculations: list[CalculationOut] = []
+
+
 class QueryResponse(BaseModel):
     answer: str
+    checks: ChecksOut
     sources: list[SourceOut]
     rewritten_question: str | None = None
     timings_ms: dict[str, float]

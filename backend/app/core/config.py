@@ -111,6 +111,11 @@ class Settings(BaseSettings):
     retrieval_candidates: int = 20
     rerank_top_k: int = 5
     max_context_tokens: int = 6000
+    min_relevance_score: float | None = Field(
+        default=-8.0,
+        description="If even the best chunk scores below this, answer 'not found' without calling the LLM. "
+        "Calibrated for the default ms-marco reranker (see evaluation/); applies to RERANKER_PROVIDER=local only.",
+    )
     semantic_weight: float = 0.6
     keyword_weight: float = 0.4
     rrf_k: int = 60

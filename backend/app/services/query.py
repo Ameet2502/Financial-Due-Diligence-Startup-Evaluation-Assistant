@@ -3,14 +3,16 @@
   1. (follow-ups) rewrite into a standalone question using chat history
   2. embed the question
   3. hybrid search in Postgres (pgvector + full-text, fused with RRF)
-  4. rerank the shortlist with a cross-encoder
+  4. rerank the shortlist with a cross-encoder; if even the best chunk is below
+     the calibrated relevance cut-off, stop: the documents are off-topic
   5. expand winners to parent sections, dedupe, fit a token budget
   6. (optional) add live web results
-  7. generate a cited answer (streamed token by token)
-  8. write an audit record (question, sources, timings) to query_log
+  7. generate a cited answer (streamed token by token); arithmetic is computed
+     by code while streaming (app/answering/calculator.py)
+  8. check every figure and citation in the finished answer against the sources
+  9. write an audit record (question, sources, timings) to query_log
 
-If no chunk matches at all (no documents, or nothing in the selected
-documents), the LLM is not called: the user gets a clear message instead.
+If no chunk matches or none is relevant enough, the LLM is not called: the user gets a clear message instead.
 When chunks are found but do not contain the answer, the system prompt makes
 the model say so rather than guess.
 """
@@ -24,6 +26,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
+from app.answering.calculator import CalcStream
+from app.answering.verify import AnswerChecks, check_answer
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.db import repository as repo
@@ -31,7 +35,7 @@ from app.db.pool import connection
 from app.llm.chat import ChatModel, Message
 from app.llm.embeddings import EmbeddingProvider
 from app.llm.prompts import build_answer_messages, build_rewrite_messages
-from app.models import ContextSource
+from app.models import ContextSource, SearchHit
 from app.retrieval.context import build_document_sources
 from app.retrieval.keyword import build_keyword_query
 from app.retrieval.reranker import Reranker
@@ -128,11 +132,25 @@ class QueryService:
         t = timer.mark("search", t)
         top = self._reranker.rerank(search_question, hits, q.top_k or self._s.rerank_top_k)
         t = timer.mark("rerank", t)
+        if self._off_topic(top):
+            return []
         with connection() as conn:
             parents = repo.get_parents(conn, q.user_id, list({h.parent_id for h in top}))
         sources = build_document_sources(top, parents, max_tokens=self._s.max_context_tokens)
         timer.mark("context", t)
         return sources
+
+    def _off_topic(self, top: list[SearchHit]) -> bool:
+        """True when even the best chunk is below the calibrated cut-off. Only the
+        local cross-encoder has a calibrated scale, so other rerankers never stop here."""
+        cutoff = self._s.min_relevance_score
+        if cutoff is None or not top or not self._reranker.calibrated:
+            return False
+        best = top[0].rerank_score
+        if best is None or best >= cutoff:
+            return False
+        logger.info("no relevant chunk", extra={"best_score": round(best, 3), "cutoff": cutoff})
+        return True
 
     def _web_sources(self, question: str, start: int, timer: Timer) -> list[ContextSource]:
         t = time.perf_counter()
@@ -154,6 +172,7 @@ class QueryService:
         answer_parts: list[str] = []
         status = "error"
         used_web = False
+        checks = AnswerChecks("not_found")
         try:
             search_question = q.question
             if history:
@@ -175,17 +194,25 @@ class QueryService:
                 yield {"type": "token", "text": NO_CONTEXT_ANSWER}
             else:
                 t = time.perf_counter()
+                calc = CalcStream()
                 for token in self._chat.stream(build_answer_messages(q.question, sources, history)):
-                    answer_parts.append(token)
-                    yield {"type": "token", "text": token}
+                    if text := calc.feed(token):
+                        answer_parts.append(text)
+                        yield {"type": "token", "text": text}
+                if tail := calc.finish():
+                    answer_parts.append(tail)
+                    yield {"type": "token", "text": tail}
                 timer.mark("generate", t)
                 if not "".join(answer_parts).strip():  # e.g. a provider safety block
                     answer_parts = [EMPTY_ANSWER]
                     yield {"type": "token", "text": EMPTY_ANSWER}
-                status = "ok"
+                else:
+                    checks = check_answer("".join(answer_parts), search_question,
+                                          [f"{s.title}\n{s.content}" for s in sources], calc.calculations)
+                status = "no_context" if checks.status == "not_found" else "ok"
             timer.total()
             yield {"type": "done", "answer": "".join(answer_parts), "timings_ms": timer.timings,
-                   "model": self._chat.model, "reranker": self._reranker.name}
+                   "checks": checks.to_dict(), "model": self._chat.model, "reranker": self._reranker.name}
         finally:
             timer.total()
             self._audit(q, rewritten, "".join(answer_parts), sources, timer, used_web, status)
@@ -209,7 +236,7 @@ class QueryService:
             elif event["type"] == "sources":
                 result["sources"] = event["sources"]
             elif event["type"] == "done":
-                result.update(answer=event["answer"], timings_ms=event["timings_ms"],
+                result.update(answer=event["answer"], timings_ms=event["timings_ms"], checks=event["checks"],
                               model=event["model"], reranker=event["reranker"])
         return result
 
