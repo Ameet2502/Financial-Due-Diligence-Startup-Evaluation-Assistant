@@ -24,9 +24,9 @@
 
 ### Ingestion (background worker)
 
-1. `claim_next_job` atomically takes one `pending` document whose backoff has passed, or one stuck in `processing` past its 15-minute lease, using `FOR UPDATE SKIP LOCKED`.
+1. `claim_next_job` atomically takes one `pending` document whose backoff has passed, or one stuck in `processing` past its 3-minute lease, using `FOR UPDATE SKIP LOCKED`.
 2. Download, then extract per-page narrative and tables (PyMuPDF), then parent-child chunking, then batched embeddings.
-3. The worker renews its lease (heartbeat) between stages. Parents and children are written in **one transaction**, replacing any partial earlier attempt, and the document is marked `ready`. Every write checks that this worker still owns the job (same attempt number), so a slow worker whose lease expired can never overwrite a newer attempt.
+3. The worker renews its lease (heartbeat) every 30 seconds while a job runs. Parents and children are written in **one transaction**, replacing any partial earlier attempt, and the document is marked `ready`. Every write checks that this worker still owns the job (same attempt number), so a slow worker whose lease expired can never overwrite a newer attempt.
 4. Failures:
    - A bad PDF (no text, corrupt) is marked `failed` immediately, with a readable reason.
    - A transient failure (API down, rate limited) goes back to `pending` after an exponential backoff (30 s, 60 s, 120 s, 240 s), and is marked `failed` after 5 attempts. The user can click **Retry**.
@@ -120,6 +120,22 @@ Deleting a document cascades to its chunks, and the API also deletes the stored 
 - **Live (`Quality check` page or `evaluation/run_eval.py`):** the full system with the real model. Scoring is text matching, so it is repeatable.
 
 The documents are short and invented, so the score shows that nothing is broken. It does not predict accuracy on long real filings.
+
+## Stress test (24 Dec 2026)
+
+Run on a copy limited to Render's free plan (0.1 CPU, 512 MB) with real Postgres, real JWT logins for many users and a mock model API with realistic delays. The live site was not load-tested, and the reranker model was replaced by a stand-in, so live answers are slower than these.
+
+| Test | Before | After |
+|---|---|---|
+| 50-page PDF with tables | at the 512 MB limit: killed in one run, 140 s in another | 30 s, 153 MB peak |
+| 6 uploads of 24 MB at once | server killed | all accepted (20 at once too) |
+| Model API hangs, 45 users waiting | `/healthz` stops answering, so the host would restart the app | `/healthz` always answers |
+| Model API over its quota | error after 32 s | clear message after about 4 s |
+| Database down | 500 after 30 s | 503 after 10 s, recovers by itself |
+| Worker killed mid-document | retried after 15 min | retried after 3 min |
+| 40 questions at once | all answered | all answered, p95 about 10 s; past 60 at once, "busy, try again" |
+
+How: table detection without PyMuPDF's ML layout model (`ingestion/borderless.py` finds unruled statements from word positions), one uploaded file in memory at a time, an async health check, a limit on concurrent questions, shorter timeouts and a lease renewed every 30 seconds. Across all runs no user ever received another user's text.
 
 ## Known limitations and next steps
 
