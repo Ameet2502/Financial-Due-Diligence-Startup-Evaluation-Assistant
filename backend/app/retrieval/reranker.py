@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 class Reranker(ABC):
     name = "base"
+    calibrated = False  # True only if MIN_RELEVANCE_SCORE was calibrated for its score scale
 
     @abstractmethod
     def rerank(self, query: str, hits: list[SearchHit], top_k: int) -> list[SearchHit]: ...
@@ -50,6 +51,7 @@ class LocalCrossEncoder(Reranker):
 
         self._model = TextCrossEncoder(model_name=model, cache_dir=cache_dir)
         self.name = f"local:{model}"
+        self.calibrated = model == "Xenova/ms-marco-MiniLM-L-6-v2"
 
     def rerank(self, query: str, hits: list[SearchHit], top_k: int) -> list[SearchHit]:
         if not hits:

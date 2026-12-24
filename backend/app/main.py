@@ -93,7 +93,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     app = FastAPI(
         title="FinanceRAG API",
         description="Financial due-diligence Q&A over your documents, with cited answers.",
-        version="2.0.0",
+        version="2.1.0",
         lifespan=lifespan,
     )
     app.state.settings = settings

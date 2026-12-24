@@ -19,6 +19,7 @@ class PageBlock:
     page_number: int
     text: str
     content_type: ContentType
+    caption: str = ""  # tables: the heading / units line printed just above
 
 
 @dataclass

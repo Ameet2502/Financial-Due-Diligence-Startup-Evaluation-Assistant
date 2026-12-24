@@ -126,18 +126,10 @@ This one key is used for both answers and embeddings. The free tier is enough fo
 
 1. Open the web app URL.
 2. Open **Create account**, sign up, and confirm the email if confirmation is on. Then log in.
-3. Upload `evaluation/sample_startup_memo.pdf` and wait until it shows **✅ ready** (about 10 to 30 seconds).
+3. Upload `frontend/sample_data/sample_startup_memo.pdf` and wait until it shows **✅ ready** (about 10 to 30 seconds).
 4. Ask: *What is the monthly cash burn rate and runway?* The answer should show $620,000 gross, $210,000 net and about 18 months, with `[1]`-style citations. Open **Sources** to check the pages.
 
-**Measure quality** (optional). From the repo folder on your computer (Python installed, then `pip install httpx`), log in as the user who uploaded the memo:
-
-```powershell
-python evaluation/fact_recall_eval.py --api https://<your-api>.onrender.com `
-  --supabase-url https://<ref>.supabase.co --publishable-key sb_publishable_... `
-  --email you@example.com --password "your-password"
-```
-
-It prints retrieval recall, answer fact recall, citation coverage and latency for the 6 golden questions.
+**Measure quality.** In the web app, open **Quality check**, click **Add the sample documents**, wait until they are ready, then click **Run the quality check**. It asks 44 questions with known answers (about 6 minutes) and shows the score. The same check runs from a terminal with `python evaluation/run_eval.py --help`.
 
 ---
 

@@ -43,9 +43,10 @@
 4. **Rerank** the 20 with the cross-encoder and keep the top 5.
 5. **Build the context:** expand to parents, deduplicate parents, add sources until `MAX_CONTEXT_TOKENS` (6,000), and trim the last one.
 6. **Web** (optional): Tavily results are appended as further numbered sources marked WEB.
-7. **No sources?** If no chunk matches at all (no documents ready, or nothing in the selected documents), the answer is a fixed message and the LLM is not called. When chunks are found but don't contain the answer, the system prompt makes the model say so instead of guessing. There is no similarity threshold yet, so an unrelated question still reaches the model.
-8. **Generate** with a grounded, cite-everything system prompt and stream the tokens over SSE.
-9. **Audit:** write the question, the rewritten question, the answer, the sources (without text), per-stage timings, the model and the status to `query_log`.
+7. **Relevance cut-off.** If even the best chunk scores below `MIN_RELEVANCE_SCORE` (or nothing matches), the answer is a fixed "couldn't find anything relevant" message and the LLM is not called. The cut-off is set low on purpose: it only stops clearly off-topic questions. On-topic questions with no answer in the documents still reach the model, which is told to decline.
+8. **Generate** with a grounded, cite-everything system prompt and stream the tokens over SSE. Calculation markers (`{{calc: ...}}`) are replaced with exact results as they stream.
+9. **Check** the finished answer with code: every figure must be in a source or computed from figures that are, and every citation must exist. The result (`verified`, `review`, `not_found`, `no_figures`) goes to the UI.
+10. **Audit:** write the question, the rewritten question, the answer, the sources (without text), per-stage timings, the model and the status to `query_log`.
 
 ## Design decisions (and the alternatives considered)
 
@@ -60,6 +61,12 @@ v1 kept BM25 in a pickle file in the API's memory. That breaks with more than on
 
 **Child chunks of about 350 tokens that never cross pages.**
 This fixes two v1 bugs. The reranker's 512-token window used to truncate 1,000-token children; now the question plus the chunk fits. And citations used to be approximate; now every hit has an exact page. Parents of about 1,500 tokens carry page ranges.
+
+**A calculator marker instead of tool calling.**
+Tool calling needs a second model round trip and behaves differently across providers. A marker inside the answer costs nothing extra, streams, and works with any model. The evaluator parses a syntax tree that allows only numbers and `+ - * / **`, so nothing is executed. Trade-off: the model must choose the right formula, which is why the expression and its inputs are shown to the user.
+
+**Checking figures with code instead of a second "judge" model.**
+A judge costs a call per answer and can share the first model's mistake. The expensive error in due diligence is a wrong number, and that can be checked exactly, including rounding ("$412.6 million" against 412,600 in thousands). It does not prove that the sentence around a number is right, so the pages are always shown.
 
 **The `documents` table as the job queue (`SKIP LOCKED`) instead of Celery/Redis.**
 There is no extra infrastructure, jobs survive restarts and free-tier sleeps, and multiple workers are safe. At high throughput, a dedicated queue would add priorities, fan-out and backpressure.
@@ -103,15 +110,23 @@ Deleting a document cascades to its chunks, and the API also deletes the stored 
 | Extension-only upload check, no size limit | Magic bytes, size, page and encryption checks; dedup by hash |
 | Duplicate uploads re-indexed | SHA-256 dedup per user |
 | Phoenix tracing half-working | JSON logs with request ids, audit table with stage timings, Sentry hook |
-| 12 tests, in-memory Qdrant | 50 tests on real Postgres + pgvector, CI, fact-recall evaluation |
+| 12 tests, in-memory Qdrant | 112 tests, CI on real Postgres + pgvector, 44-question evaluation |
+
+## How quality is measured
+
+`frontend/sample_data/golden_dataset.json` holds 44 questions about three fictional documents: facts in text, figures in tables, calculations, and questions the documents cannot answer (6 on topic, 4 off topic).
+
+- **CI (`retrieval-quality` job):** real reranker, stand-in embeddings. Fails if fewer than 90% of answerable questions retrieve their source text, or if the cut-off would hide any of them. The scores are printed on the run page and are what `MIN_RELEVANCE_SCORE` was calibrated from.
+- **Live (`Quality check` page or `evaluation/run_eval.py`):** the full system with the real model. Scoring is text matching, so it is repeatable.
+
+The documents are short and invented, so the score shows that nothing is broken. It does not predict accuracy on long real filings.
 
 ## Known limitations and next steps
 
 1. **OCR** for scanned PDFs, for example a vision model on page images.
-2. **Structured extraction** of financial tables into typed rows, so numeric questions are answered by SQL, plus a calculator tool for arithmetic.
+2. **Real filings in the test set:** long 10-Ks and Indian DRHPs, with answers checked by a person.
 3. **A shared rate limiter** (Redis) and a separate worker service once there is more than one API replica.
-4. **Evaluation at scale:** a 50+ question golden set across real filings, tracked in CI.
-5. **Due-diligence scorecard:** run a standard question set per document and flag red flags such as runway under 12 months or customer concentration above 40%.
-6. **Tenancy for teams:** organisations and shared deal rooms, so far only per-user ownership.
-7. **Relevance threshold:** skip the model when even the best reranked chunk scores below a calibrated cut-off.
-8. **Rate-limit-aware embedding:** honour `Retry-After` and pace batches for very large filings on free API tiers.
+4. **Due-diligence scorecard:** run a standard question set per document and flag red flags such as runway under 12 months or customer concentration above 40%.
+5. **Tenancy for teams:** organisations and shared deal rooms, so far only per-user ownership.
+6. **Rate-limit-aware embedding:** honour `Retry-After` and pace batches for very large filings on free API tiers.
+7. **Figure checks do not read meaning:** a real number attached to the wrong label ("net income" for "operating income") passes the check.

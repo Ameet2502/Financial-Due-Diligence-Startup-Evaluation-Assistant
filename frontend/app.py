@@ -6,9 +6,13 @@ with numbered citations to exact pages.
 
 from __future__ import annotations
 
+import json
+import time
+
 import streamlit as st
 
 import auth
+import quality
 from api_client import ApiClient, ApiError
 
 st.set_page_config(page_title="FinanceRAG", page_icon="📊", layout="wide")
@@ -154,6 +158,35 @@ def render_sources(sources: list[dict]) -> None:
             st.caption(s["snippet"][:600] + ("…" if len(s["snippet"]) > 600 else ""))
 
 
+def _escape(text: str) -> str:
+    return text.replace("$", "\\$")  # Streamlit would render $...$ as a maths formula
+
+
+def render_checks(checks: dict | None) -> None:
+    """Shows what the server verified about the answer, in plain words."""
+    if not checks or checks["status"] == "not_found":
+        return
+    problems = []
+    if checks["unverified_numbers"]:
+        problems.append("not found in the sources: " + ", ".join(checks["unverified_numbers"]))
+    if checks["invalid_citations"]:
+        problems.append("cites a source that does not exist: " + ", ".join(map(str, checks["invalid_citations"])))
+    if checks["uncited"]:
+        problems.append("no source is cited")
+    if any(c["result"].startswith("(") for c in checks["calculations"]):
+        problems.append("a calculation could not be done")
+    elif not all(c["inputs_verified"] for c in checks["calculations"]):
+        problems.append("a calculation uses a number that is not in the sources")
+    if problems:
+        st.warning(_escape("Check before you rely on this: " + "; ".join(problems) + "."), icon="⚠️")
+    elif checks["status"] == "verified":
+        st.caption("✅ Every figure was found in the sources or calculated from them.")
+    if checks["calculations"]:
+        with st.expander(f"Calculations ({len(checks['calculations'])})"):
+            for c in checks["calculations"]:
+                st.code(f"{c['expression']} = {c['result']}", language=None)
+
+
 def chat_section(web_available: bool) -> None:
     st.session_state.setdefault("messages", [])
     ready_docs = [d for d in st.session_state.get("documents", []) if d["status"] == "ready"]
@@ -175,7 +208,8 @@ def chat_section(web_available: bool) -> None:
 
     for msg in st.session_state.messages:
         with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
+            st.markdown(_escape(msg["content"]) if msg["role"] == "assistant" else msg["content"])
+            render_checks(msg.get("checks"))
             render_sources(msg.get("sources", []))
 
     question = st.chat_input("Ask about your documents, e.g. 'What is the net burn and runway?'")
@@ -200,7 +234,7 @@ def chat_section(web_available: bool) -> None:
             if event["type"] == "sources":
                 state["sources"] = event["sources"]
             elif event["type"] == "token":
-                yield event["text"]
+                yield _escape(event["text"])
             elif event["type"] == "done":
                 state["done"] = event
             elif event["type"] == "error":
@@ -217,12 +251,92 @@ def chat_section(web_available: bool) -> None:
         if state["error"]:
             st.error(state["error"])
             answer = answer or f"⚠️ {state['error']}"
+        if state["done"]:
+            answer = state["done"]["answer"]  # unescaped original, for the chat history
+            render_checks(state["done"].get("checks"))
         render_sources(state["sources"])
         if state["done"]:
             t = state["done"]["timings_ms"]
             st.caption(f"{state['done']['model']} · {t.get('total', 0) / 1000:.1f}s")
     answer = answer if isinstance(answer, str) and answer.strip() else "(no answer)"
-    st.session_state.messages.append({"role": "assistant", "content": answer, "sources": state["sources"]})
+    st.session_state.messages.append({"role": "assistant", "content": answer, "sources": state["sources"],
+                                      "checks": (state["done"] or {}).get("checks")})
+
+
+# ----------------------------------------------------------------------------- quality check
+
+
+def quality_section() -> None:
+    data = quality.load_dataset()
+    questions = data["questions"]
+    st.write(f"Asks {len(questions)} questions with known answers about three fictional documents and scores the "
+             "result. Some questions have no answer in the documents: the right response there is to say so.")
+    docs = {d["filename"]: d for d in st.session_state.get("documents", [])}
+    missing = [n for n in data["documents"] if n not in docs]
+    not_ready = [n for n in data["documents"] if n in docs and docs[n]["status"] != "ready"]
+    if missing:
+        st.info("The sample documents need to be in your library first.")
+        if st.button("Add the sample documents", type="primary"):
+            try:
+                items = api().upload([f for f in quality.sample_files() if f[0] in missing])
+            except ApiError as exc:
+                st.error(str(exc))
+                return
+            for item in items:
+                if item.get("error"):
+                    st.error(f"{item['filename']}: {item['error']}")
+                elif item.get("duplicate"):
+                    st.warning(f"{item['filename']} is already in your library under the name "
+                               f"{item['document']['filename']}. Delete that copy, then try again.")
+            st.success("Added. Wait until all three show ✅ ready in the sidebar, then press Refresh.")
+        st.button("Refresh")
+        return
+    if not_ready:
+        st.info("Still processing: " + ", ".join(not_ready))
+        st.button("Refresh")
+        return
+
+    pause = 4.0
+    minutes = max(1, round(len(questions) * (pause + 4) / 60))
+    st.caption(f"Takes about {minutes} minutes: it waits between questions to stay inside the free AI limits. "
+               "Keep this page open.")
+    if st.button("Run the quality check", type="primary"):
+        ids = [docs[n]["id"] for n in data["documents"]]
+
+        def ask(question: str) -> tuple[dict, float]:
+            time.sleep(pause)
+            for attempt in range(3):
+                started = time.perf_counter()
+                try:
+                    return api().ask(question, ids), time.perf_counter() - started
+                except ApiError as exc:
+                    if exc.status not in (0, 429, 502, 503) or attempt == 2:
+                        raise
+                    time.sleep(20 * (attempt + 1))
+            raise ApiError("unreachable")
+
+        bar, results = st.progress(0.0, "Starting..."), []
+        for r in quality.run(ask, questions):
+            results.append(r)
+            bar.progress(len(results) / len(questions), f"{len(results)}/{len(questions)}: {r.question[:80]}")
+        bar.empty()
+        st.session_state.quality_results = results
+
+    results = st.session_state.get("quality_results")
+    if not results:
+        return
+    passed = sum(r.passed for r in results)
+    st.metric("Questions passed", f"{passed} of {len(results)}", f"{passed / len(results):.0%}", delta_color="off")
+    st.dataframe(quality.summary(results), hide_index=True)
+    failed = [r for r in results if not r.passed]
+    if failed:
+        st.subheader("What failed")
+    for r in failed:
+        with st.expander(f"{r.question}"):
+            st.write(_escape(f"**Why:** {r.reason}"))
+            st.write(_escape(r.answer or "(no answer)"))
+    st.download_button("Download all answers", json.dumps([r.to_dict() for r in results], indent=2),
+                       "quality_check.json", "application/json")
 
 
 # ----------------------------------------------------------------------------- layout
@@ -249,6 +363,11 @@ def main() -> None:
         upload_section()
         documents_panel()
 
+    view = st.segmented_control("View", ["Ask", "Quality check"], default="Ask", label_visibility="collapsed")
+    if view == "Quality check":
+        st.header("Quality check")
+        quality_section()
+        return
     st.header("Ask your documents")
     st.caption("Answers cite sources like [1]; open Sources to check the exact page.")
     chat_section(web_available=bool(ready.get("web_search")))
