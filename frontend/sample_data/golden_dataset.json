@@ -30,7 +30,7 @@
     {"type": "calculation", "question": "What was Harborline's revenue growth from FY2024 to FY2025, in percent?", "expected_facts": [["12.8%", "12.79%"]], "source": ["365,800"]},
     {"type": "calculation", "question": "What was Harborline's gross margin in FY2025, in percent?", "expected_facts": [["27.0%", "27%", "27.00%"]], "source": ["111,402"]},
     {"type": "calculation", "question": "Calculate Harborline's EBITDA for FY2025 as operating income plus depreciation and amortization.", "expected_facts": [["52,462", "52.462", "52.46", "52.5 million"]], "source": ["35,112"]},
-    {"type": "calculation", "question": "What was Harborline's free cash flow in FY2025, defined as operating cash flow minus capital expenditures?", "expected_facts": [["15.15", "15,150", "15.2 million"]], "source": ["$41.3 million"]},
+    {"type": "calculation", "question": "What was Harborline's free cash flow in FY2025, defined as operating cash flow minus capital expenditures?", "expected_facts": [["15.15", "15,150", "15,150,000", "15.2 million"]], "source": ["$41.3 million"]},
     {"type": "calculation", "question": "What is Harborline's current ratio at December 31, 2025?", "expected_facts": [["1.50", "1.5"]], "source": ["99,600"]},
     {"type": "calculation", "question": "What is Harborline's net debt at December 31, 2025, using total debt of current plus long-term portions minus cash?", "expected_facts": [["106,600", "106.6"]], "source": ["121,000"]},
     {"type": "calculation", "question": "What is Harborline's interest coverage (operating income divided by interest expense) in FY2025?", "expected_facts": [["3.57", "3.6x", "3.6 times"]], "source": ["9,840"]},

@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 
 import openai
 
@@ -23,6 +23,11 @@ logger = logging.getLogger(__name__)
 Message = dict[str, str]
 
 CUT_OFF_NOTE = "\n\n*(This answer was cut off before it finished. Ask again, or ask a narrower question.)*"
+
+CONTINUE = (
+    "Your answer stopped early. Continue it from exactly where it stopped, following the same rules. "
+    "Do not repeat or comment on what you already wrote."
+)
 
 
 def _upstream_error(exc: openai.APIError) -> UpstreamError:
@@ -67,6 +72,22 @@ class OpenAICompatibleChat(ChatModel):
         return (resp.choices[0].message.content or "").strip()
 
     def stream(self, messages: list[Message]) -> Iterator[str]:
+        """Streams the answer. Providers sometimes end a reply in the middle of
+        a sentence; then the model is asked once to continue from there."""
+        finish = yield from self._stream_once(messages, parts := [])
+        if finish not in ("stop", "length", "content_filter") and parts:
+            logger.warning("llm answer stopped early; asking it to continue", extra={"finish_reason": finish})
+            finish = yield from self._stream_once(
+                [*messages, {"role": "assistant", "content": "".join(parts)}, {"role": "user", "content": CONTINUE}],
+                parts,
+            )
+        if finish != "stop":
+            logger.warning("llm answer incomplete", extra={"finish_reason": finish})
+            yield CUT_OFF_NOTE
+
+    def _stream_once(self, messages: list[Message], parts: list[str]) -> Generator[str, None, str | None]:
+        """Yields text (also added to `parts`) and returns the finish reason."""
+        finish: str | None = None
         try:
             stream = self._client.chat.completions.create(
                 model=self.model,
@@ -75,20 +96,18 @@ class OpenAICompatibleChat(ChatModel):
                 max_tokens=self._max_tokens,
                 stream=True,
             )
-            finish: str | None = None
             for event in stream:
                 if not event.choices:
                     continue
                 choice = event.choices[0]
                 finish = choice.finish_reason or finish
                 if choice.delta and choice.delta.content:
+                    parts.append(choice.delta.content)
                     yield choice.delta.content
-            if finish in (None, "length"):  # connection dropped, or hit the token limit
-                logger.warning("llm answer incomplete", extra={"finish_reason": finish})
-                yield CUT_OFF_NOTE
         except openai.APIError as exc:
             logger.error("llm stream failed", extra={"error": type(exc).__name__})
             raise _upstream_error(exc) from exc
+        return finish
 
 
 class FakeChat(ChatModel):

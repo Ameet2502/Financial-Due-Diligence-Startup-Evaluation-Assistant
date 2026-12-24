@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import replace
 
@@ -46,17 +47,28 @@ class NoReranker(Reranker):
 class LocalCrossEncoder(Reranker):
     name = "local"
 
-    def __init__(self, model: str, cache_dir: str) -> None:
+    def __init__(self, model: str, cache_dir: str, max_wait_seconds: float = 8.0) -> None:
         from fastembed.rerank.cross_encoder import TextCrossEncoder
 
         self._model = TextCrossEncoder(model_name=model, cache_dir=cache_dir)
         self.name = f"local:{model}"
+        self._slot = threading.Lock()
+        self._max_wait = max_wait_seconds
         self.calibrated = model == "Xenova/ms-marco-MiniLM-L-6-v2"
 
     def rerank(self, query: str, hits: list[SearchHit], top_k: int) -> list[SearchHit]:
         if not hits:
             return []
-        scores = list(self._model.rerank(query, [h.content for h in hits]))
+        # One at a time: on a small CPU parallel reranks only slow each other
+        # down. When the queue is long, a slightly less precise order now beats
+        # a perfect one minutes later (unscored hits also skip the cut-off).
+        if not self._slot.acquire(timeout=self._max_wait):
+            logger.warning("reranker busy; keeping the hybrid search order")
+            return hits[:top_k]
+        try:
+            scores = list(self._model.rerank(query, [h.content for h in hits]))
+        finally:
+            self._slot.release()
         scored = [replace(h, rerank_score=float(s)) for h, s in zip(hits, scores, strict=True)]
         return sorted(scored, key=lambda h: h.rerank_score or 0.0, reverse=True)[:top_k]
 
@@ -112,7 +124,8 @@ def build_reranker(settings: Settings) -> Reranker:
     if provider == "cohere":
         return CohereReranker(settings.cohere_api_key.get_secret_value(), settings.cohere_rerank_model)
     try:
-        return LocalCrossEncoder(settings.reranker_model, settings.reranker_cache_dir)
+        return LocalCrossEncoder(settings.reranker_model, settings.reranker_cache_dir,
+                                 settings.reranker_max_wait_seconds)
     except Exception:  # noqa: BLE001 - degrade, never crash the API over reranking
         logger.error("local reranker failed to load; continuing without reranking", exc_info=True)
         return NoReranker()

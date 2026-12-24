@@ -96,6 +96,11 @@ class Settings(BaseSettings):
     reranker_provider: Literal["local", "cohere", "none", "fake"] = "local"
     reranker_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
     reranker_cache_dir: str = "./data/models"
+    reranker_max_wait_seconds: float = Field(
+        default=8.0,
+        description="Local reranking runs one question at a time (it is CPU-bound). A question that would "
+        "wait longer than this keeps the hybrid search order instead.",
+    )
     cohere_api_key: SecretStr = SecretStr("")
     cohere_rerank_model: str = "rerank-v3.5"
 

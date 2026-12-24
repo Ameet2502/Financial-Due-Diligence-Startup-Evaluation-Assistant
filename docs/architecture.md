@@ -123,7 +123,7 @@ The documents are short and invented, so the score shows that nothing is broken.
 
 ## Stress test (24 Dec 2026)
 
-Run on a copy limited to Render's free plan (0.1 CPU, 512 MB) with real Postgres, real JWT logins for many users and a mock model API with realistic delays. The live site was not load-tested, and the reranker model was replaced by a stand-in, so live answers are slower than these.
+Run on a copy limited to Render's free plan (0.1 CPU, 512 MB) with real Postgres, real JWT logins for many users and a mock model API with realistic delays. The live site was not load-tested. The table uses a free stand-in for the reranker, so it measures everything except ranking; see below.
 
 | Test | Before | After |
 |---|---|---|
@@ -134,6 +134,16 @@ Run on a copy limited to Render's free plan (0.1 CPU, 512 MB) with real Postgres
 | Database down | 500 after 30 s | 503 after 10 s, recovers by itself |
 | Worker killed mid-document | retried after 15 min | retried after 3 min |
 | 40 questions at once | all answered | all answered, p95 about 10 s; past 60 at once, "busy, try again" |
+
+**Ranking is the real limit on the free plan.** On the live site the local reranker takes about 7 s of a typical 9 s answer (median of 45 questions, 0.15 CPU), so questions asked at the same moment used to queue behind each other. The second run used a stand-in that burns the same CPU time:
+
+| Questions at once | Before | After |
+|---|---|---|
+| 1 | 7 s | 8 s |
+| 10 | 64 s | 12 s (p95 17 s) |
+| 30 | not run | 18 s (p95 18 s) |
+
+Now one question is ranked at a time, and a question that would wait more than 8 s keeps the hybrid search order. It is a little less precise, and skips the "not found" cut-off, but it is not minutes late. A paid CPU or `RERANKER_PROVIDER=cohere` removes the limit.
 
 How: table detection without PyMuPDF's ML layout model (`ingestion/borderless.py` finds unruled statements from word positions), one uploaded file in memory at a time, an async health check, a limit on concurrent questions, shorter timeouts and a lease renewed every 30 seconds. Across all runs no user ever received another user's text.
 
