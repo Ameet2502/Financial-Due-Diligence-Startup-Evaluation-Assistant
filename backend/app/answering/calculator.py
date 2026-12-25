@@ -28,6 +28,10 @@ _MAX_MARKER_CHARS = 300
 _MAX_ABS = 1e18
 _MARKER = re.compile(r"^\{\{\s*calc\s*:\s*(?P<expr>[^|{}]+?)\s*(?:\|\s*(?P<decimals>\d)\s*)?\}\}$", re.S | re.I)
 CALC_FAILED_TEXT = "(calculation not possible)"
+_SIGN_BEFORE = re.compile(r"[$€£₹]\s?\Z")
+_HELD_BACK = re.compile(r"[$€£₹]?\s?\{?\Z")  # may turn out to be the start of "$ {{calc"
+_RATIO_UNIT = re.compile(r"\s?(?:%|(?:percent|times|x)\b)")
+_UNIT_LOOKAHEAD = 9  # enough to recognise " percent" and the character after it
 
 
 class CalculationError(ValueError):
@@ -110,40 +114,66 @@ def run_marker(marker: str) -> Calculation:
 
 class CalcStream:
     """Feeds on model tokens and emits text with every marker already computed.
-    Text is held back only while a marker is open, so streaming stays smooth."""
+    Text is held back only while a marker is open, so streaming stays smooth.
+
+    Models sometimes write a currency sign before a ratio ("${{calc: ...}}x").
+    A result followed by %, x, percent or times is not money, so the sign is
+    dropped; for that the sign waits until the text after the result is known."""
 
     def __init__(self) -> None:
         self._buffer = ""
+        self._result: tuple[str, str] | None = None  # (currency sign, computed text)
         self.calculations: list[Calculation] = []
 
     def feed(self, token: str) -> str:
         self._buffer += token
         out: list[str] = []
         while self._buffer:
+            if self._result:
+                if len(self._buffer) < _UNIT_LOOKAHEAD:
+                    break
+                out.append(self._release())
             start = self._buffer.find(_OPEN)
             if start < 0:
-                keep = 1 if self._buffer.endswith("{") else 0  # maybe half of an opening marker
-                cut = len(self._buffer) - keep
+                cut = _HELD_BACK.search(self._buffer).start()  # type: ignore[union-attr]
                 out.append(self._buffer[:cut])
                 self._buffer = self._buffer[cut:]
                 break
-            out.append(self._buffer[:start])
-            self._buffer = self._buffer[start:]
+            before = self._buffer[:start]
+            sign = _SIGN_BEFORE.search(before)
+            sign_at = sign.start() if sign else start
+            out.append(before[:sign_at])
+            self._buffer = self._buffer[sign_at:]
+            start -= sign_at
             end = self._buffer.find(_CLOSE)
             if end < 0:
-                if len(self._buffer) > _MAX_MARKER_CHARS:  # never closed: do not hold the answer hostage
+                if len(self._buffer) > start + _MAX_MARKER_CHARS:  # never closed: do not hold the answer hostage
+                    out.append(self._buffer[:start])
+                    self._buffer = self._buffer[start:]
                     out.append(self._compute(self._buffer[:_MAX_MARKER_CHARS]))
                     self._buffer = self._buffer[_MAX_MARKER_CHARS:]
                     continue
                 break
-            marker = self._buffer[: end + len(_CLOSE)]
+            marker = self._buffer[start : end + len(_CLOSE)]
+            self._result = (self._buffer[:start], self._compute(marker))
             self._buffer = self._buffer[end + len(_CLOSE):]
-            out.append(self._compute(marker))
         return "".join(out)
 
     def finish(self) -> str:
+        out: list[str] = []
+        while self._result:  # no more text is coming, so its unit is known now
+            out += [self._release(), self.feed("")]
         rest, self._buffer = self._buffer, ""
-        return self._compute(rest) if rest.startswith(_OPEN) else rest
+        start = rest.find(_OPEN)
+        if start >= 0:
+            rest = rest[:start] + self._compute(rest[start:])
+        return "".join(out) + rest
+
+    def _release(self) -> str:
+        """The waiting result, without its currency sign if it is a ratio."""
+        sign, text = self._result or ("", "")
+        self._result = None
+        return text if _RATIO_UNIT.match(self._buffer) else sign + text
 
     def _compute(self, marker: str) -> str:
         calc = run_marker(marker)
