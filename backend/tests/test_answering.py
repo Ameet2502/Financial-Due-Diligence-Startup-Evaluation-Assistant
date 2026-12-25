@@ -63,15 +63,32 @@ def test_unclosed_marker_never_leaks_or_hangs() -> None:
 
 def test_prompt_shows_the_marker_syntax_the_parser_accepts() -> None:
     examples = [line for line in ANSWER_SYSTEM.splitlines() if "{{calc:" in line and "EXPRESSION" not in line]
-    assert len(examples) == 2
+    assert len(examples) == 3
     calc = CalcStream()
     text = calc.feed("\n".join(examples))
-    assert "$210,000 a month" in text and "104.9%" in text
+    assert "$210,000 a month" in text and "104.9%" in text and "3.0x EBITDA" in text
 
 
 # ------------------------------------------------------------------------ figure checks
 
 SOURCE = ["Gross burn is $620,000 against MRR of $410,000. Cash is $3.8 million. Margin was 61.4%."]
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 7, 500])
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("Coverage is ${{calc: 35112 / 9840 | 2}}x [2].", "Coverage is 3.57x [2]."),
+    ("They own ${{calc: 25 / 120 * 100 | 2}}% [1]", "They own 20.83% [1]"),
+    ("₹ {{calc: 1 / 4 * 100 | 0}} percent", "25 percent"),
+    ("${{calc: 7 / 2 | 1}}x", "3.5x"),
+    ("EBITDA is ${{calc: 35112 + 17350 | 0}} thousand [1].", "EBITDA is $52,462 thousand [1]."),
+    ("$5 {{calc: 1 + 1 | 0}} ${{calc: 2 + 2 | 0}}", "$5 2 $4"),
+    ("Net ${{calc: 9 - 2 | 0}}{{calc: 1 + 1 | 0}}%", "Net $72%"),
+    ("Costs ${{calc: 9 - 2 | 0}} xylophones, $", "Costs $7 xylophones, $"),
+    ("Broken ${{calc: 1+", f"Broken ${CALC_FAILED_TEXT}"),
+])
+def test_ratios_lose_a_stray_currency_sign_and_money_keeps_it(raw: str, expected: str, size: int) -> None:
+    calc = CalcStream()
+    assert "".join(calc.feed(raw[i:i + size]) for i in range(0, len(raw), size)) + calc.finish() == expected
 
 
 def _calc(raw: str) -> tuple[str, list]:
