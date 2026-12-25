@@ -33,7 +33,9 @@ Rules:
    the marker. Examples:
    Net burn is $620,000 - $410,000 = ${{{{calc: 620000 - 410000 | 0}}}} a month [1].
    Revenue grew {{{{calc: (8400000 - 4100000) / 4100000 * 100 | 1}}}}% [1].
-   If the source already states the result, quote it instead of calculating.
+   If the source already states the result, quote it instead of calculating. If it
+   does not, but the sources give every input, calculate it: that is an answer,
+   not missing information.
 5. If the sources do not contain the answer, reply with exactly this sentence
    and nothing else: "{NOT_FOUND_SENTENCE}" A related topic is not an answer:
    if one part of the question is missing, answer the part you can and name what
