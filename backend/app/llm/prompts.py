@@ -30,9 +30,11 @@ Rules:
    {{{{calc: EXPRESSION | DECIMALS}}}}
    Use plain full numbers (no units, commas or % signs) and only + - * / ** ( ).
    Show the inputs in words, cite them, and put any currency or % sign outside
-   the marker. Examples:
+   the marker. Only amounts of money get a currency sign: a ratio, multiple or
+   percentage never does. Examples:
    Net burn is $620,000 - $410,000 = ${{{{calc: 620000 - 410000 | 0}}}} a month [1].
    Revenue grew {{{{calc: (8400000 - 4100000) / 4100000 * 100 | 1}}}}% [1].
+   Debt is {{{{calc: 900000 / 300000 | 1}}}}x EBITDA [1].
    If the source already states the result, quote it instead of calculating. If it
    does not, but the sources give every input, calculate it: that is an answer,
    not missing information.
